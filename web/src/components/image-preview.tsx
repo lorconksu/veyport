@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { AlertTriangle, Download, Loader2, X } from 'lucide-react'
 import { useAuth } from '@/hooks/use-auth'
 import { formatFileSize } from '@/lib/file-viewer'
-import { fetchImagePreview } from '@/lib/image-preview'
+import { fetchImagePreview, type ImagePreviewData } from '@/lib/image-preview'
 import type { FileNode } from '@/types/api'
 
 const toolbarControl = 'inline-flex items-center gap-1 rounded border border-border bg-elevated px-2 py-1 text-xs text-text-secondary hover:text-text-primary aria-pressed:border-accent aria-pressed:text-accent'
@@ -18,7 +18,7 @@ export function ImagePreview({ serverId, file, onClose }: Readonly<ImagePreviewP
   const { user } = useAuth()
   const [fit, setFit] = useState(true)
   const [decodeFailed, setDecodeFailed] = useState(false)
-  const [loaded, setLoaded] = useState<{ blob: Blob; url: string } | null>(null)
+  const [loaded, setLoaded] = useState<{ source: ImagePreviewData; downloadURL: string } | null>(null)
   const imageRef = useRef<HTMLImageElement>(null)
   const { data, error, isFetching, refetch } = useQuery({
     queryKey: ['file-image', user?.id, serverId, file.path],
@@ -29,16 +29,29 @@ export function ImagePreview({ serverId, file, onClose }: Readonly<ImagePreviewP
     refetchOnReconnect: false,
   })
   const source = isFetching || error || decodeFailed ? undefined : data
-  const downloadURL = loaded?.blob === source ? loaded?.url : undefined
+  const downloadURL = loaded?.source === source ? loaded?.downloadURL : undefined
 
   useEffect(() => {
     const image = imageRef.current
     if (!source || !image) return
-    const url = URL.createObjectURL(source)
-    image.src = url
+    const previewURL = URL.createObjectURL(source.preview)
+    const originalURL = source.preview === source.original ? previewURL : URL.createObjectURL(source.original)
+    const revealPreview = () => {
+      setLoaded({ source, downloadURL: originalURL })
+    }
+    const failPreview = () => {
+      setLoaded(null)
+      setDecodeFailed(true)
+    }
+    image.addEventListener('load', revealPreview)
+    image.addEventListener('error', failPreview)
+    image.src = previewURL
     return () => {
+      image.removeEventListener('load', revealPreview)
+      image.removeEventListener('error', failPreview)
       image.removeAttribute('src')
-      URL.revokeObjectURL(url)
+      URL.revokeObjectURL(previewURL)
+      if (originalURL !== previewURL) URL.revokeObjectURL(originalURL)
     }
   }, [source])
 
@@ -62,7 +75,7 @@ export function ImagePreview({ serverId, file, onClose }: Readonly<ImagePreviewP
         <div className="min-w-0">
           <p className="truncate text-sm font-medium text-text-primary" title={file.path}>{file.name}</p>
           {downloadURL && source && (
-            <p className="text-xs text-text-muted">{formatFileSize(source.size)}</p>
+            <p className="text-xs text-text-muted">{formatFileSize(source.original.size)}</p>
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -109,8 +122,6 @@ export function ImagePreview({ serverId, file, onClose }: Readonly<ImagePreviewP
                 alt={file.name}
                 aria-hidden={!downloadURL}
                 className={`${downloadURL ? '' : 'invisible '}${fit ? 'h-auto max-h-full w-auto max-w-full object-contain' : 'h-auto w-auto max-w-none'}`}
-                onLoad={event => setLoaded({ blob: source, url: event.currentTarget.src })}
-                onError={() => { setLoaded(null); setDecodeFailed(true) }}
               />
             </div>
           )}

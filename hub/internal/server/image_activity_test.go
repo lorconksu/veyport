@@ -357,7 +357,7 @@ func TestImageValidationWaitsOnlyForSlotAdmission(t *testing.T) {
 		srv.imageDecodeSlot <- struct{}{}
 		errs := make(chan error, 1)
 		go func() {
-			_, err := srv.validatePreview(t.Context(), nil, "image/png")
+			_, _, err := srv.validatePreview(t.Context(), nil, "image/png")
 			errs <- err
 		}()
 		time.Sleep(10*time.Second - time.Nanosecond)
@@ -377,10 +377,10 @@ func TestImageValidationWaitsOnlyForSlotAdmission(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		if _, err := srv.validatePreview(ctx, nil, "image/png"); !errors.Is(err, context.Canceled) {
+		if _, _, err := srv.validatePreview(ctx, nil, "image/png"); !errors.Is(err, context.Canceled) {
 			t.Fatalf("canceled job entered validation: %v", err)
 		}
-		if valid, err := srv.validatePreview(t.Context(), nil, "image/png"); valid || err != nil || len(srv.imageDecodeSlot) != 0 {
+		if _, valid, err := srv.validatePreview(t.Context(), nil, "image/png"); valid || err != nil || len(srv.imageDecodeSlot) != 0 {
 			t.Fatalf("admitted invalid job did not return its slot: (%v, %v)", valid, err)
 		}
 	})
