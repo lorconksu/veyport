@@ -53,7 +53,7 @@ class CISourceIdentity(unittest.TestCase):
 
     def test_every_source_job_pins_and_guards_before_consuming_source(self):
         jobs = source_jobs()
-        self.assertEqual(set(jobs), SOURCE_JOBS | {"auto-release"})
+        self.assertEqual(set(jobs), SOURCE_JOBS | {"auto-release", "sonar-coverage-attestation"})
         for name in SOURCE_JOBS:
             with self.subTest(job=name):
                 block = jobs[name]

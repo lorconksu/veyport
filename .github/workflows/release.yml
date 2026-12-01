@@ -26,6 +26,12 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   required-ci:
+    # Ceiling for reusable CI. Only its checkout-free signer requests signing scopes.
+    permissions:
+      contents: write
+      actions: write
+      id-token: write
+      attestations: write
     needs: identity
     uses: ./.github/workflows/ci.yml
     secrets:

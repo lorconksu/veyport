@@ -194,6 +194,9 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      qualification-coverage-id: ${{ steps.qualification-coverage.outputs.artifact-id }}
+      qualification-coverage-digest: ${{ steps.qualification-coverage.outputs.artifact-digest }}
     steps:
       - name: Require all complete test jobs
         env:
@@ -228,7 +231,7 @@ jobs:
           path: coverage-server
       - name: Validate the complete server inventory and merge atomic coverage
         run: python3 scripts/release/server_test_shards.py merge --input coverage-server --output coverage-hub.out --include coverage-hub.out --shards 6
-      - name: Upload complete coverage for Sonar
+      - name: Upload complete coverage for legacy Sonar
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: coverage
@@ -239,11 +242,31 @@ jobs:
             coverage-cli.out
             coverage-proto.out
             web/coverage/lcov.info
+      - name: Upload complete coverage for Sonar
+        if: github.repository == 'lorconksu/veyport' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && github.workflow_ref == 'lorconksu/veyport/.github/workflows/ci.yml@refs/heads/main' && github.event.before == 'b2e6056cf83defac3ad84c16413f055dd9434694'
+        id: qualification-coverage
+        # The signer requires both outputs. A qualification upload failure leaves the existing tests and legacy coverage usable.
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: coverage-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            coverage-hub.out
+            coverage-hub-cmd.out
+            coverage-agent.out
+            coverage-cli.out
+            coverage-proto.out
+            web/coverage/lcov.info
+          if-no-files-found: error
+          retention-days: 7
 
   integration:
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      qualification-coverage-id: ${{ steps.qualification-coverage.outputs.artifact-id }}
+      qualification-coverage-digest: ${{ steps.qualification-coverage.outputs.artifact-digest }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -283,7 +306,7 @@ jobs:
           echo "=== Agent Binary Integration Coverage ==="
           (cd agent && go tool cover -func=../coverage-agent-integration.out | tail -1)
 
-      - name: Upload integration coverage
+      - name: Upload integration coverage for legacy Sonar
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: coverage-integration
@@ -291,6 +314,119 @@ jobs:
             coverage-integration.out
             coverage-agent-integration.out
           if-no-files-found: error
+      - name: Upload integration coverage
+        if: github.repository == 'lorconksu/veyport' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && github.workflow_ref == 'lorconksu/veyport/.github/workflows/ci.yml@refs/heads/main' && github.event.before == 'b2e6056cf83defac3ad84c16413f055dd9434694'
+        id: qualification-coverage
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: coverage-integration-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            coverage-integration.out
+            coverage-agent-integration.out
+          if-no-files-found: error
+          retention-days: 7
+
+  # Qualify hosted signing once, independently of the protected scanner and release.
+  # This fresh runner receives only artifact identities and runs no checkout code.
+  sonar-coverage-attestation:
+    if: github.repository == 'lorconksu/veyport' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && github.workflow_ref == 'lorconksu/veyport/.github/workflows/ci.yml@refs/heads/main' && github.event.before == 'b2e6056cf83defac3ad84c16413f055dd9434694'
+    needs: [test, integration]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Resolve the two exact coverage ZIP identities from this main run
+        id: coverage
+        working-directory: ${{ runner.temp }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PUSH_PREDECESSOR: ${{ github.event.before }}
+          UNIT_ARTIFACT_ID: ${{ needs.test.outputs.qualification-coverage-id }}
+          UNIT_ARTIFACT_DIGEST: ${{ needs.test.outputs.qualification-coverage-digest }}
+          INTEGRATION_ARTIFACT_ID: ${{ needs.integration.outputs.qualification-coverage-id }}
+          INTEGRATION_ARTIFACT_DIGEST: ${{ needs.integration.outputs.qualification-coverage-digest }}
+        run: |
+          python3 -I -S - <<'PY'
+          import json, os, re, urllib.request
+          from pathlib import Path
+
+          repository = 'lorconksu/veyport'
+          workflow = '.github/workflows/ci.yml'
+          ref = 'refs/heads/main'
+          predecessor = 'b2e6056cf83defac3ad84c16413f055dd9434694'
+          run = os.environ['GITHUB_RUN_ID']
+          attempt = os.environ['GITHUB_RUN_ATTEMPT']
+          revision = os.environ['GITHUB_SHA']
+          if (os.environ['GITHUB_REPOSITORY'] != repository or os.environ['GITHUB_EVENT_NAME'] != 'push'
+                  or os.environ['GITHUB_REF'] != ref or attempt != '1'
+                  or os.environ['GITHUB_WORKFLOW_REF'] != f'{repository}/{workflow}@{ref}'
+                  or os.environ['PUSH_PREDECESSOR'] != predecessor
+                  or not re.fullmatch(r'[1-9][0-9]{0,19}', run) or not re.fullmatch(r'[0-9a-f]{40}', revision)):
+              raise ValueError('one-time main coverage run required')
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  return None
+
+          def get(path):
+              request = urllib.request.Request(f'https://api.github.com/repos/{repository}/{path}',
+                  headers={'Authorization': 'Bearer ' + os.environ['GITHUB_TOKEN'],
+                           'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2026-03-10'})
+              with urllib.request.build_opener(NoRedirect()).open(request, timeout=20) as response:
+                  raw = response.read((1 << 20) + 1)
+              if len(raw) > 1 << 20:
+                  raise ValueError('coverage metadata exceeds bound')
+              return json.loads(raw)
+
+          def require_current_run():
+              current = get('actions/runs/' + run)
+              expected = {'id': int(run), 'run_attempt': int(attempt), 'head_sha': revision,
+                          'head_branch': 'main', 'event': 'push', 'path': workflow}
+              if any(current.get(key) != value for key, value in expected.items()):
+                  raise ValueError('source attempt changed')
+
+          require_current_run()
+          commit = get('git/commits/' + revision)
+          parents = commit.get('parents', [])
+          if commit.get('sha') != revision or not parents or parents[0].get('sha') != predecessor:
+              raise ValueError('coverage source is not the direct successor of the reviewed main commit')
+          subjects = []
+          for group, prefix in (('unit', 'coverage-v1'), ('integration', 'coverage-integration-v1')):
+              artifact_id = os.environ[group.upper() + '_ARTIFACT_ID']
+              digest = os.environ[group.upper() + '_ARTIFACT_DIGEST']
+              if not re.fullmatch(r'[1-9][0-9]{0,19}', artifact_id) or not re.fullmatch(r'[0-9a-f]{64}', digest):
+                  raise ValueError('coverage upload step has no exact ZIP identity')
+              name = f'{prefix}-{run}-{attempt}'
+              digest = 'sha256:' + digest
+              item = get('actions/artifacts/' + artifact_id)
+              origin = item.get('workflow_run') or {}
+              if (item.get('id') != int(artifact_id) or item.get('name') != name or item.get('digest') != digest
+                      or item.get('expired') is not False or origin.get('id') != int(run)
+                      or origin.get('head_sha') != revision):
+                  raise ValueError('coverage ZIP identity differs')
+              subjects.extend((f'{group}_name={name}.zip', f'{group}_digest={digest}'))
+
+          require_current_run()
+          with Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
+              output.write('\n'.join(subjects) + '\n')
+          PY
+      - name: Sign exact unit coverage ZIP identity
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.coverage.outputs.unit_name }}
+          subject-digest: ${{ steps.coverage.outputs.unit_digest }}
+          show-summary: false
+      - name: Sign exact integration coverage ZIP identity
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.coverage.outputs.integration_name }}
+          subject-digest: ${{ steps.coverage.outputs.integration_digest }}
+          show-summary: false
 
   smoke:
     needs: test
