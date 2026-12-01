@@ -24,6 +24,12 @@ permissions:
 
 jobs:
   required-ci:
+    # Ceiling for reusable CI. Only its checkout-free signer requests signing scopes.
+    permissions:
+      contents: write
+      actions: write
+      id-token: write
+      attestations: write
     if: inputs.prototype
     uses: ./.github/workflows/ci.yml
     with:
