@@ -370,7 +370,7 @@ describe('ServerDetailPage', () => {
 
 
   describe('image preview', () => {
-    const images = ['first.PNG', 'second.webp'].map(name => ({
+    const images = ['first.PNG', 'second.webp', 'primary.MPO'].map(name => ({
       name, path: `/etc/${name}`, is_dir: false, size: 1, readable: true,
     }))
     const createObjectURL = vi.fn<(blob: Blob) => string>()
@@ -394,9 +394,10 @@ describe('ServerDetailPage', () => {
         if (path.includes('/files/read')) return { data: btoa('ordinary text'), total_size: 13, mime_type: 'text/plain' }
         return mockServer
       })
-      renderPage()
+      const view = renderPage()
       fireEvent.click(await screen.findByRole('button', { name: '/etc' }))
       await screen.findByRole('button', { name: 'first.PNG' })
+      return view
     }
 
     function imageResponse(mime: string, size = 1) {
@@ -404,6 +405,81 @@ describe('ServerDetailPage', () => {
         headers: { 'Content-Type': mime, 'Content-Length': String(size) },
       })
     }
+
+    function multiPictureResponse() {
+      return new Response(Uint8Array.of(255, 216, 1, 9, 8, 2, 255, 217, 3), {
+        headers: {
+          'Content-Type': 'image/jpeg',
+          'Content-Length': '9',
+          'X-Veyport-Preview-Ranges': '0:3,5:8',
+        },
+      })
+    }
+
+    function readBlob(blob: Blob): Promise<number[]> {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(Array.from(new Uint8Array(reader.result as ArrayBuffer)))
+        reader.onerror = () => reject(reader.error)
+        reader.readAsArrayBuffer(blob)
+      })
+    }
+
+    it('displays primary JPEG bytes and downloads the full MPO from a single file read', async () => {
+      createObjectURL.mockImplementation(blob => `blob:${blob.type}/${blob.size}`)
+      mockApiFetchResponse.mockResolvedValueOnce(multiPictureResponse())
+      const { unmount } = await openFiles()
+      fireEvent.click(screen.getByRole('button', { name: 'primary.MPO' }))
+      const previewSrc = 'blob:image/jpeg/6'
+      await waitFor(() => expect(document.querySelector(`img[src="${previewSrc}"]`)).toBeInTheDocument())
+      fireEvent.load(document.querySelector(`img[src="${previewSrc}"]`)!)
+
+      expect(screen.getByRole('img', { name: 'primary.MPO' })).toHaveAttribute('src', previewSrc)
+      expect(screen.getByText('9 B')).toBeInTheDocument()
+      const download = screen.getByRole('link', { name: 'Download' })
+      expect(download).toHaveAttribute('download', 'primary.MPO')
+      expect(download).toHaveAttribute('href', 'blob:image/jpeg/9')
+      const [preview, original] = await Promise.all(createObjectURL.mock.calls.map(([blob]) => readBlob(blob)))
+      expect(preview).toEqual([255, 216, 1, 2, 255, 217])
+      expect(original).toEqual([255, 216, 1, 9, 8, 2, 255, 217, 3])
+      expect(mockApiFetchResponse).toHaveBeenCalledExactlyOnceWith(
+        '/servers/srv-1/files/image?path=%2Fetc%2Fprimary.MPO',
+        { headers: { Accept: 'image/jpeg' }, signal: expect.any(AbortSignal) },
+      )
+      expect(mockApiFetch).not.toHaveBeenCalledWith(expect.stringContaining('/files/read'))
+      unmount()
+      expect(revokeObjectURL).toHaveBeenCalledTimes(2)
+      expect(revokeObjectURL).toHaveBeenCalledWith(previewSrc)
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:image/jpeg/9')
+    })
+
+    it('releases both MPO URLs on replacement and on decoder failure after reopening', async () => {
+      createObjectURL.mockImplementation(blob => `blob:${blob.type}/${blob.size}`)
+      mockApiFetchResponse.mockResolvedValueOnce(multiPictureResponse())
+      mockApiFetchResponse.mockResolvedValueOnce(imageResponse('image/webp'))
+      mockApiFetchResponse.mockResolvedValueOnce(multiPictureResponse())
+      await openFiles()
+      const mpo = screen.getByRole('button', { name: 'primary.MPO' })
+      const preview = () => document.querySelector('img[src="blob:image/jpeg/6"]')!
+      fireEvent.click(mpo)
+      await waitFor(() => expect(preview()).toBeInTheDocument())
+      fireEvent.load(preview())
+      expect(screen.getByRole('link', { name: 'Download' })).toHaveAttribute('href', 'blob:image/jpeg/9')
+
+      fireEvent.click(screen.getByRole('button', { name: 'second.webp' }))
+      expect(screen.queryByRole('link', { name: 'Download' })).toBeNull()
+      expect(revokeObjectURL.mock.calls).toEqual([['blob:image/jpeg/6'], ['blob:image/jpeg/9']])
+      await waitFor(() => expect(document.querySelector('img[src="blob:image/webp/1"]')).toBeInTheDocument())
+
+      fireEvent.click(mpo)
+      await waitFor(() => expect(preview()).toBeInTheDocument())
+      fireEvent.error(preview())
+      expect(screen.getByRole('alert')).toHaveTextContent('The image could not be decoded')
+      expect(screen.queryByRole('link', { name: 'Download' })).toBeNull()
+      expect(revokeObjectURL.mock.calls).toEqual([
+        ['blob:image/jpeg/6'], ['blob:image/jpeg/9'], ['blob:image/webp/1'], ['blob:image/jpeg/6'], ['blob:image/jpeg/9'],
+      ])
+    })
 
     it('cancels a replaced selection, exposes image controls, and revokes on close', async () => {
       let finishFirst!: (response: Response) => void

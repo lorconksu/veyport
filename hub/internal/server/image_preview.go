@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"hash/crc32"
 	"image"
-	"image/jpeg"
 	"image/png"
 	"io"
 	"mime"
@@ -29,8 +28,6 @@ const (
 	maxPreviewAnimationPixels = 64 << 20
 	maxPreviewAnimationFrames = 256
 	maxPreviewContainerChunks = 4096
-	maxPreviewJPEGScans       = 32
-	maxPreviewJPEGScanPixels  = 256 << 20
 	imageDecoderWait          = 10 * time.Second
 )
 
@@ -44,7 +41,7 @@ func (s *Server) handleImagePreview(w http.ResponseWriter, r *http.Request) {
 	}
 	imageType := previewMIME(path)
 	if imageType == "" {
-		respondError(w, http.StatusUnsupportedMediaType, "only PNG, JPEG and WebP images can be previewed")
+		respondError(w, http.StatusUnsupportedMediaType, "only PNG, JPEG, MPO and WebP images can be previewed")
 		return
 	}
 	select {
@@ -72,7 +69,7 @@ func (s *Server) handleImagePreview(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadGateway, "incomplete or invalid agent response")
 		return
 	}
-	valid, decodeErr := s.validatePreview(r.Context(), data, imageType)
+	ranges, valid, decodeErr := s.validatePreview(r.Context(), data, imageType)
 	if r.Context().Err() != nil {
 		return
 	}
@@ -89,6 +86,9 @@ func (s *Server) handleImagePreview(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(path)}))
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+	if ranges != "" {
+		w.Header().Set("X-Veyport-Preview-Ranges", ranges)
+	}
 	_, _ = w.Write(data)
 }
 
@@ -96,7 +96,7 @@ func previewMIME(path string) string {
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".png":
 		return "image/png"
-	case ".jpg", ".jpeg":
+	case ".jpg", ".jpeg", ".mpo":
 		return "image/jpeg"
 	case ".webp":
 		return "image/webp"
@@ -107,21 +107,21 @@ func previewMIME(path string) string {
 
 // Only slot admission is timed. In-process codecs can work between reads, so
 // a request retains its slot until the bounded raster validation returns.
-func (s *Server) validatePreview(ctx context.Context, data []byte, imageType string) (bool, error) {
+func (s *Server) validatePreview(ctx context.Context, data []byte, imageType string) (string, bool, error) {
 	wait, cancel := context.WithTimeout(ctx, imageDecoderWait)
 	defer cancel()
 	select {
 	case <-wait.Done():
-		return false, wait.Err()
+		return "", false, wait.Err()
 	case s.imageDecodeSlot <- struct{}{}:
 		defer func() { <-s.imageDecodeSlot }()
 	}
 	if err := wait.Err(); err != nil {
-		return false, err
+		return "", false, err
 	}
 	cancel()
-	valid := validImage(ctx, data, imageType)
-	return valid, ctx.Err()
+	ranges, valid := inspectImage(ctx, data, imageType)
+	return ranges, valid, ctx.Err()
 }
 
 type previewReader struct {
@@ -136,99 +136,29 @@ func (r previewReader) Read(p []byte) (int, error) {
 	return r.Reader.Read(p)
 }
 
-func validImage(ctx context.Context, data []byte, imageType string) bool {
+func inspectImage(ctx context.Context, data []byte, imageType string) (ranges string, valid bool) {
 	if ctx.Err() != nil || len(data) > fileview.MaxFileSize || http.DetectContentType(data) != imageType {
-		return false
+		return "", false
 	}
 	reader := previewReader{ctx: ctx, Reader: bytes.NewReader(data)}
 	switch imageType {
 	case "image/png":
 		if !completeStillPNG(ctx, data[8:]) {
-			return false
+			return "", false
 		}
 		cfg, err := png.DecodeConfig(reader)
 		if err != nil || !previewDimensions(cfg.Width, cfg.Height) {
-			return false
+			return "", false
 		}
 		decoded, err := png.Decode(previewReader{ctx: ctx, Reader: bytes.NewReader(data)})
-		return err == nil && decoded.Bounds().Size() == image.Pt(cfg.Width, cfg.Height)
+		return "", err == nil && decoded.Bounds().Size() == image.Pt(cfg.Width, cfg.Height)
 	case "image/jpeg":
-		return completeJPEG(ctx, data)
+		return inspectJPEG(ctx, data)
 	case "image/webp":
-		return completeWebP(ctx, data)
+		return "", completeWebP(ctx, data)
 	default:
-		return false
+		return "", false
 	}
-}
-
-func completeJPEG(ctx context.Context, data []byte) bool {
-	input := previewReader{ctx: ctx, Reader: bytes.NewReader(data)}
-	cfg, err := jpeg.DecodeConfig(input)
-	if err != nil || !previewDimensions(cfg.Width, cfg.Height) {
-		return false
-	}
-	scanLimit := min(maxPreviewJPEGScans, maxPreviewJPEGScanPixels/(cfg.Width*cfg.Height))
-	if !completeJPEGEnvelope(ctx, data[2:], scanLimit) {
-		return false
-	}
-	decoded, err := jpeg.Decode(previewReader{ctx: ctx, Reader: bytes.NewReader(data)})
-	return err == nil && decoded.Bounds().Size() == image.Pt(cfg.Width, cfg.Height)
-}
-
-// Each JPEG scan can visit the entire raster, including progressive
-// refinement requiring little compressed input. Count those passes before
-// starting the codec, and require the actual end marker to end the file.
-func completeJPEGEnvelope(ctx context.Context, data []byte, scanLimit int) bool {
-	scans := 0
-	for len(data) > 0 && ctx.Err() == nil {
-		marker, rest := nextJPEGMarker(ctx, data)
-		data = rest
-		switch marker {
-		case 0xd9:
-			return scans > 0 && len(data) == 0
-		case 0xd8:
-			return false
-		case 0xda:
-			scans++
-			if scans > scanLimit {
-				return false
-			}
-		}
-		if len(data) < 2 {
-			break
-		}
-		segment := int(binary.BigEndian.Uint16(data[:2]))
-		if segment < 2 || segment > len(data) {
-			break
-		}
-		data = data[segment:]
-	}
-	return false
-}
-
-// Skip entropy-coded bytes, stuffed FF bytes, restart markers and FF fill.
-// The caller skips length-delimited segments so metadata cannot add scans or
-// mask the end of the actual codestream.
-func nextJPEGMarker(ctx context.Context, data []byte) (byte, []byte) {
-	for ctx.Err() == nil {
-		at := bytes.IndexByte(data, 0xff)
-		if at < 0 {
-			return 0, nil
-		}
-		data = data[at+1:]
-		for len(data) > 0 && data[0] == 0xff {
-			data = data[1:]
-		}
-		if len(data) == 0 {
-			return 0, nil
-		}
-		marker := data[0]
-		data = data[1:]
-		if marker != 0 && (marker < 0xd0 || marker > 0xd7) {
-			return marker, data
-		}
-	}
-	return 0, nil
 }
 
 func previewDimensions(width, height int) bool {

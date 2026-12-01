@@ -1789,9 +1789,23 @@ curl 'https://hub.example.com/api/servers/SERVER_UUID/files/read?path=/var/log/s
 
 ### 29. GET /api/servers/{id}/files/image
 
-Read a complete still PNG, single-image JPEG, or WebP from a connected agent.
-Multi-picture JPEGs (including MPO) and Ultra HDR/gain-map JPEGs with appended
-image data are rejected because their additional image data is not validated.
+Read a complete still PNG, JPEG (including multi-picture JPEG/MPO), or WebP
+from a connected agent. For a validated MPO, the response body remains the
+complete original file for download while `X-Veyport-Preview-Ranges` identifies
+the primary standard JPEG image bytes used by the browser preview. The viewer
+displays that standard-range primary image, while Download preserves the
+original filename and all image data and metadata. Ultra HDR/gain-map JPEGs
+with appended image data are supported when validated as part of an MPO; other
+unexplained JPEG trailing data is rejected. MPO recognition is based on the
+JPEG MP Index and is supported for `.jpg`, `.jpeg`, and `.mpo` names regardless
+of extension case. The optional preview header contains up to 64 comma-separated
+`start:end` byte ranges (zero-based, exclusive end) in ascending, non-overlapping
+order identifying bytes copied into the preview. It is present only when the
+preview differs from the original response body.
+Ordinary single-image JPEGs remain supported. A JPEG with a malformed or stale
+MP Index is rejected with `415`, including files whose referenced secondary
+images were stripped during editing or export, even if the primary photo alone
+can be decoded.
 Animated PNG is rejected; animated WebP is supported subject to the limits below.
 This endpoint uses
 the same access token, node and path permissions, rate limit, and `file.read`
@@ -1802,15 +1816,17 @@ On success, the response has the original bytes, an image `Content-Type`,
 `Content-Length`, an attachment filename, and no-cache headers. The compressed
 file limit is 10 MiB. The canvas limit is 16,777,216 pixels with at most
 16,384 pixels on either side. Animated WebP allows up to 256 frames and
-67,108,864 total frame pixels. The Hub fully decodes and validates the image
-before serving the original bytes. Preview requests are limited to eight
+67,108,864 total frame pixels. MPO allows up to 16 indexed images and
+67,108,864 aggregate frame pixels. Each JPEG image is limited to 32 scans.
+Scan-pixels are limited to 268,435,456 per JPEG, aggregated across all frames
+for MPO. The Hub fully decodes and validates the image before serving the
+original bytes. Preview requests are limited to eight
 concurrent transfers per Hub and eight active image readers per agent. The Hub
 runs one image validation at a time; requests can wait up to ten seconds for
 the validation slot. Once admitted, decoding is synchronous and may take
 longer than ten seconds. Each PNG or WebP container, including nested WebP
-frame containers, is limited to 4,096 chunks; JPEG is limited to 32 scans and
-268,435,456 aggregate scan-pixels. These limits bound transfer buffers and
-decoder work, though decoding a maximum-size canvas still requires substantial
+frame containers, is limited to 4,096 chunks. These limits bound transfer
+buffers and decoder work, though decoding a maximum-size canvas still requires substantial
 temporary memory. The Go PNG decoder's 16-bit RGBA output buffer alone is about
 128 MiB at the canvas limit (8 bytes per pixel); Adam7 interlacing adds pass
 images and row scratch. The Go JPEG decoder retains progressive coefficient

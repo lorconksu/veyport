@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"hash/crc32"
@@ -13,17 +14,14 @@ import (
 func TestImageJPEGEnvelopeScanBudget(t *testing.T) {
 	// The APP segment contains an EOI byte pair in its payload. Entropy
 	// contains a stuffed FF and a restart marker. Only SOS counts as a pass.
-	data := []byte{0xff, 0xe1, 0x00, 0x04, 0xff, 0xd9,
+	data := []byte{0xff, 0xd8, 0xff, 0xe1, 0x00, 0x04, 0xff, 0xd9,
 		0xff, 0xda, 0x00, 0x02, 0x10, 0xff, 0x00, 0xda, 0xff, 0xd0,
 		0xff, 0xda, 0x00, 0x02, 0xff, 0xff, 0xd9}
-	if !completeJPEGEnvelope(t.Context(), data, 2) {
+	if scanJPEG(t.Context(), data, 2, false).end != len(data) {
 		t.Fatal("JPEG envelope within scan budget was rejected")
 	}
-	if completeJPEGEnvelope(t.Context(), data, 1) {
+	if scanJPEG(t.Context(), data, 1, false).end != 0 {
 		t.Fatal("JPEG envelope exceeding the scan budget was accepted")
-	}
-	if completeJPEGEnvelope(t.Context(), append(data, 0x00), 2) {
-		t.Fatal("JPEG envelope with data after EOI was accepted")
 	}
 }
 
@@ -66,4 +64,9 @@ func TestImageNormalProgressiveJPEG(t *testing.T) {
 	if !validImage(t.Context(), data, "image/jpeg") {
 		t.Fatal("valid progressive JPEG was rejected")
 	}
+}
+
+func validImage(ctx context.Context, data []byte, imageType string) bool {
+	_, valid := inspectImage(ctx, data, imageType)
+	return valid
 }

@@ -62,13 +62,20 @@ When you select a file in the File Explorer, it opens in the File Viewer in the 
 
 ### Image previews
 
-Select a still PNG, a single-image JPEG, or a WebP file to open it in the viewer.
-Multi-picture JPEGs (including MPO) and Ultra HDR/gain-map JPEGs with appended
-image data are not supported. Animated PNG is not supported; animated WebP is
-supported. The online agent must support image preview and be able to read the
+Select a still PNG, JPEG (including MPO), or WebP file to open it in the viewer.
+For MPO files, the viewer displays the standard-range primary image; Download
+saves the complete original with its original name, including secondary images
+and metadata. Animated PNG is not supported; animated WebP is supported. The
+online agent must support image preview and be able to read the
 file under your existing path permissions. The viewer supports complete files
 up to 10 MiB, with a maximum of 16,777,216 pixels and 16,384 pixels on either
 side. Animated WebP supports up to 256 frames and 67,108,864 total frame pixels.
+MPO supports up to 16 indexed images and 67,108,864 aggregate frame pixels;
+each embedded JPEG allows up to 32 scans, with all MPO frames sharing the
+268,435,456 aggregate scan-pixel limit.
+Ordinary single-image JPEGs remain supported. A JPEG with a malformed or stale
+MP Index, such as one left behind after secondary images are removed by an
+editor or exporter, is rejected even when its primary photo can be decoded.
 The Hub validates the complete image before sending the original bytes to the
 browser. Image decoding can use substantial memory, so preview requests are
 limited to eight concurrent transfers per Hub and eight active image readers
@@ -77,9 +84,8 @@ a two-minute total receive bound.
 The Hub runs one image validation at a time; a request can wait up to ten
 seconds for that slot. Once validation starts, decoding is synchronous and can
 take longer than ten seconds. Each PNG or WebP container, including nested WebP
-frame containers, is limited to 4,096 chunks; JPEG is limited to 32 scans and
-268,435,456 aggregate scan-pixels. Image capacity refusal returns 503; an agent
-in maintenance returns 409.
+frame containers, is limited to 4,096 chunks. Image capacity refusal returns
+503; an agent in maintenance returns 409.
 
 Decoding can use hundreds of MiB for a maximum-size image. The Go PNG decoder's
 16-bit RGBA output buffer alone is about 128 MiB at the canvas limit (8 bytes
