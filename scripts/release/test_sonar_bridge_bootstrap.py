@@ -103,10 +103,12 @@ def producer_blob(path):
     return bridge.hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\x00' + raw, usedforsecurity=False).hexdigest()
 
 
-def producer_registry():
+def producer_registry(stable=False):
+    workflows = bridge.APPROVED_WORKFLOW_FILES if stable else bridge.SOURCE_WORKFLOWS
+    controls = bridge.STABLE_PRODUCER_CONTROLS if stable else bridge.PRODUCER_CONTROLS
     return {'schema': 2, 'authority': 'approved-workflow-and-producer-source-bytes/v2',
-            'workflow_sha256': {v: bridge.sha(b'reviewed control bytes') for v in bridge.APPROVED_WORKFLOW_FILES},
-            'producer_sha256': {v: bridge.sha(producer_bytes(v)) for v in bridge.PRODUCER_CONTROLS}}
+            'workflow_sha256': {v: bridge.sha(b'reviewed control bytes') for v in workflows},
+            'producer_sha256': {v: bridge.sha(producer_bytes(v)) for v in controls}}
 
 
 def producer_controls_fixture():
@@ -142,6 +144,7 @@ class FakeAPI:
         self.jobs.append({'id': 12, 'name': prefix + 'sonar-coverage-attestation', 'status': 'completed',
                           'conclusion': 'success', 'head_sha': SOURCE, 'run_id': 123, 'run_attempt': 2})
         self.verification_mutator = None
+        self.registries = {bridge.APPROVALS: producer_registry(stable=True), bridge.LEGACY_APPROVALS: producer_registry()}
         for i, (group, names) in enumerate(bridge.COVERAGE.items()):
             prefix = 'coverage-v1-' if group == 'unit' else 'coverage-integration-v1-'
             self.add_artifact(100 + i, prefix + '123-2', 123, {name: 'coverage input\n' for name in names})
@@ -215,8 +218,10 @@ class FakeAPI:
         if path.startswith('contents/'):
             name = path.removeprefix('contents/').split('?')[0]
             raw = b'reviewed control bytes'
-            if name == bridge.APPROVALS:
-                raw = bridge.canonical(producer_registry())
+            if name in self.registries:
+                raw = bridge.canonical(self.registries[name])
+            elif name == bridge.STABLE_PROFILE and path.rsplit('?ref=', 1)[-1] in (CONTROL, self.producer['head_sha']):
+                raw = PINNED_PROFILE
             return {'type': 'file', 'path': name, 'encoding': 'base64', 'size': len(raw), 'content': base64.b64encode(raw).decode()}
         raise AssertionError(path)
 
@@ -738,7 +743,9 @@ class BootstrapBoundaryTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         workflow = (root / bridge.WORKFLOW).read_text()
         self.assertIn("vars.SONAR_CREDENTIAL_MODE == 'stable-release-bridge'", workflow)
-        self.assertIn('workflows: [Release]', workflow)
+        self.assertIn("vars.SONAR_CREDENTIAL_MODE == 'bridge'", workflow)
+        self.assertIn('workflows: [CI, Release, Staging Build]', workflow)
+        self.assertIn('&& needs.intake.outputs.credential_mode == vars.SONAR_CREDENTIAL_MODE', workflow)
         self.assertIn('environment: ssdf-sonar-scan', workflow)
         self.assertIn('types: [in_progress]', workflow)
         self.assertNotIn('workflow_dispatch:', workflow)
@@ -760,6 +767,17 @@ class StableReleaseBoundaryTests(unittest.TestCase):
         run['head_branch'] = 'v2.0.58'
         run['referenced_workflows'][0]['ref'] = 'refs/tags/v2.0.58'
         return run
+
+    def test_each_mode_reads_its_own_registry_and_refuses_the_other_contract(self):
+        for selected, path, stable in (('bridge', bridge.LEGACY_APPROVALS, False),
+                                       ('stable-release-bridge', bridge.APPROVALS, True)):
+            with self.subTest(selected=selected), patch.dict(os.environ, {'SONAR_CREDENTIAL_MODE': selected}, clear=True):
+                api = FakeAPI(self.stable_source())
+                self.assertEqual(bridge.approved_control_registry(api, CONTROL), producer_registry(stable=stable))
+                self.assertEqual(api.calls, [f'contents/{path}?ref={CONTROL}'])
+                api.registries[path] = producer_registry(stable=not stable)
+                with self.assertRaisesRegex(ValueError, 'source-byte approval is missing'):
+                    bridge.approved_control_registry(api, CONTROL)
 
     def test_stable_mode_requires_an_exact_reusable_release_tag_on_both_run_views(self):
         with patch.dict(os.environ, {'SONAR_CREDENTIAL_MODE': 'stable-release-bridge'}, clear=True):
@@ -838,14 +856,6 @@ class StableReleaseBoundaryTests(unittest.TestCase):
 
     def test_stable_prepare_uses_the_reviewed_profile_from_the_main_tooling(self):
         api = FakeAPI(self.stable_source())
-        get = api.get
-        def trusted_profile(path, **kwargs):
-            name = 'scripts/release/sonar-stable-release.properties'
-            if path == f'contents/{name}?ref={CONTROL}':
-                return {'type': 'file', 'path': name, 'encoding': 'base64', 'size': len(PINNED_PROFILE),
-                        'content': base64.b64encode(PINNED_PROFILE).decode()}
-            return get(path, **kwargs)
-        api.get = trusted_profile
         provider = {'components/show': {'component': {'key': 'lorconksu_veyport', 'visibility': 'public'}},
                     'settings/values': {'settings': [{'key': 'sonar.branch.longLivedBranches.regex', 'value': 'release-.*'}]},
                     'project_branches/list': {'branches': []}}

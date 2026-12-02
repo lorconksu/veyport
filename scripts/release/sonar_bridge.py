@@ -36,7 +36,9 @@ STABLE_MODE = 'stable-release-bridge'
 STABLE_TAG = re.compile(r'v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)')
 PROFILE = 'e707b1213f1b2c0b1fd0375b175a0f625338d6dd448a9b84a03d817ff9811b5e'
 STABLE_PROFILE = 'scripts/release/sonar-stable-release.properties'
-TRUSTED_FILES = (WORKFLOW, STABLE_PROFILE, 'scripts/release/sonar-approved-workflows.json') + tuple(
+APPROVALS = 'scripts/release/sonar-approved-workflows.json'
+LEGACY_APPROVALS = 'scripts/release/sonar-approved-legacy-workflows.json'
+TRUSTED_FILES = (WORKFLOW, STABLE_PROFILE, APPROVALS, LEGACY_APPROVALS) + tuple(
     'scripts/release/' + name for name in ('sonar_bridge.py', 'sonar_control.py', 'sonar_job_evidence.py',
     'source_sast.py', 'sonar_context.py', 'risk_acceptance.py', 'scan_contract.py', 'metadata.py',
     'ci_evidence.py', 'ci_evidence_crypto.py'))
@@ -89,10 +91,10 @@ def mode(value):
 VERIFIER_VERSION = '2.103.3'
 VERIFIER_ARCHIVE_SHA256 = '4c806978ffce1cec70853302a56d70ac6da4f19bae7adca4e1a8ab00633dd91d'
 VERIFIER_BINARY_SHA256 = 'b768184570b12536be4ac1528893f6340d1c6a7b40b56ad45bca9cd0e87ad34d'
-APPROVALS = 'scripts/release/sonar-approved-workflows.json'
 # Direct committed orchestration only; candidate test/config/runtime semantics
 # remain untrusted. This is not an executable dependency graph or execution proof.
-PRODUCER_CONTROLS = ('scripts/release/server_test_shards.py', 'hub/internal/integration/main_test.go')
+STABLE_PRODUCER_CONTROLS = ('scripts/release/server_test_shards.py', 'hub/internal/integration/main_test.go')
+PRODUCER_CONTROLS = ('scripts/release/capture_step.py', *STABLE_PRODUCER_CONTROLS)
 REPOSITORY_ID = '1188082218'
 UPLOAD_STEPS = {'unit': 'Upload complete coverage for Sonar', 'integration': 'Upload integration coverage'}
 
@@ -183,11 +185,15 @@ def official_coverage_verification(raw, record, token, deadline=None):
 def approved_control_registry(api, tooling=None):
     tooling = tooling if tooling is not None else os.environ.get('SONAR_BRIDGE_TOOLING_REVISION', '')
     require(exact_sha(tooling))
-    value = strict_json(control_file(api, APPROVALS, tooling))
+    stable = mode(os.environ.get('SONAR_CREDENTIAL_MODE', 'bridge')) == STABLE_MODE
+    registry = APPROVALS if stable else LEGACY_APPROVALS
+    workflows = APPROVED_WORKFLOW_FILES if stable else SOURCE_WORKFLOWS
+    controls = STABLE_PRODUCER_CONTROLS if stable else PRODUCER_CONTROLS
+    value = strict_json(control_file(api, registry, tooling))
     require(isinstance(value, dict) and set(value) == {'schema', 'workflow_sha256', 'producer_sha256', 'authority'}
             and value['schema'] == 2 and value['authority'] == 'approved-workflow-and-producer-source-bytes/v2'
-            and isinstance(value['workflow_sha256'], dict) and set(value['workflow_sha256']) == APPROVED_WORKFLOW_FILES
-            and isinstance(value['producer_sha256'], dict) and set(value['producer_sha256']) == set(PRODUCER_CONTROLS)
+            and isinstance(value['workflow_sha256'], dict) and set(value['workflow_sha256']) == workflows
+            and isinstance(value['producer_sha256'], dict) and set(value['producer_sha256']) == set(controls)
             and all(isinstance(v, str) and re.fullmatch(r'[0-9a-f]{64}', v)
                     for group in ('workflow_sha256', 'producer_sha256') for v in value[group].values()),
             'Reviewed workflow/producer source-byte approval is missing')
@@ -225,7 +231,7 @@ def producer_controls(api, run, tooling=None):
                 and path not in entries, 'Invalid or duplicate producer tree path')
         entries[path] = entry
     admitted = {}
-    for path in PRODUCER_CONTROLS:
+    for path, expected_digest in registry['producer_sha256'].items():
         components = path.split('/')
         for index in range(1, len(components)):
             parent = entries.get('/'.join(components[:index]), {})
@@ -242,8 +248,8 @@ def producer_controls(api, run, tooling=None):
                 'Producer source blob identity differs')
         raw = base64.b64decode(blob['content'].replace('\n', ''), validate=True)
         git_id = hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\x00' + raw, usedforsecurity=False).hexdigest()
-        require(len(raw) == entry['size'] and git_id == entry['sha']
-                and sha(raw) == registry['producer_sha256'][path], 'Committed producer control differs from reviewed source')
+        require(len(raw) == entry['size'] and git_id == entry['sha'] and sha(raw) == expected_digest,
+                'Committed producer control differs from reviewed source')
         admitted[path] = {'git_blob': entry['sha'], 'mode': entry['mode'], 'sha256': sha(raw)}
     return {'authority': 'reviewed-committed-orchestration-source-only/v1', 'revision': revision,
             'tree': tree_id, 'registry_sha256': sha(canonical(registry)), 'controls': admitted}
@@ -1162,10 +1168,12 @@ def main():
         return
     api = API(deadline=time.monotonic() + args.timeout)
     if args.command == 'intake':
+        selected = mode(os.environ.get('SONAR_CREDENTIAL_MODE', ''))
         event = strict_json(regular(os.environ['GITHUB_EVENT_PATH'], MAX_JSON))
         plan = intake(api, event, args.output, args.timeout)
         remaining_timeout(api.deadline)
-        outputs({'revision': plan['source']['head_sha'], 'source_key': source_key(plan['source']), 'destination': destination(plan['context']), **plan['context']})
+        outputs({'revision': plan['source']['head_sha'], 'source_key': source_key(plan['source']),
+                 'destination': destination(plan['context']), 'credential_mode': selected, **plan['context']})
     elif args.command == 'prepare':
         plan = prepare(api, args.intake, args.workspace)
         remaining_timeout(api.deadline)

@@ -70,7 +70,7 @@ class ProducerControlTests(unittest.TestCase):
                 original = api.get
                 def get(path, **kwargs):
                     value = original(path, **kwargs)
-                    if path.startswith('contents/' + bridge.APPROVALS):
+                    if path.startswith('contents/' + bridge.LEGACY_APPROVALS):
                         registry = producer_registry()
                         if fault == 'missing': registry['producer_sha256'].pop(bridge.PRODUCER_CONTROLS[0])
                         elif fault == 'extra': registry['producer_sha256']['scripts/release/other.py'] = 'a' * 64

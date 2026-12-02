@@ -64,7 +64,8 @@ class SonarCoverageProducerTests(unittest.TestCase):
                 self.assertCountEqual(re.findall(r'(?m)^ +(id-token|attestations): write$', text),
                                       ('attestations', 'id-token'))
                 for permission in ('contents', 'actions'):
-                    self.assertIn(f'      {permission}: write\n', caller)
+                    level = 'read' if name == 'release.yml' else 'write'
+                    self.assertIn(f'      {permission}: {level}\n', caller)
         ci = WORKFLOW.read_text()
         self.assertIn('permissions:\n  contents: read\n\njobs:', ci)
         job = source_jobs()['sonar-coverage-attestation']
@@ -266,6 +267,19 @@ class DeliveryAttemptTests(unittest.TestCase):
         script = match[1].split('        run: |\n', 1)[1]
         return subprocess.run(['bash', '-c', '\n'.join(line[10:] for line in script.splitlines())],
                               env=environment, capture_output=True)
+
+    def test_delivery_reserves_its_only_github_write_permission_for_publication(self):
+        header = WORKFLOW.with_name('delivery.yml').read_text().split('\njobs:\n', 1)[0]
+        self.assertIn('\npermissions:\n  contents: read\n', header)
+        self.assertNotRegex(header, r'(?m)^ +[\w-]+: write$')
+        jobs = self.delivery_jobs()
+        for name, level in (('build-and-scan', 'read'), ('publish', 'write')):
+            with self.subTest(job=name):
+                job = jobs[name]
+                permissions = re.search(r'(?m)^    permissions:\n((?:      [\w-]+: [\w-]+\n)+)', job)
+                self.assertIsNotNone(permissions)
+                self.assertEqual(permissions[1], f'      contents: {level}\n')
+        self.assertIn('persist-credentials: false', jobs['build-and-scan'])
 
     def test_current_gate_and_build_evidence_can_proceed_in_each_full_attempt(self):
         jobs = self.delivery_jobs()

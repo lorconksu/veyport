@@ -22,7 +22,7 @@ on:
         default: ''
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: delivery-${{ inputs.tag }}
@@ -31,6 +31,8 @@ concurrency:
 jobs:
   build-and-scan:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       stable-build-binding: ${{ steps.sonar.outputs.binding }}
       verified-artifact-id: ${{ steps.verified-artifact.outputs.artifact-id }}
@@ -57,6 +59,8 @@ jobs:
           fi
           printf 'binding=%s\n' "$binding" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - name: Validate immutable identity
         env:
           VERSION: ${{ inputs.version }}
@@ -112,6 +116,8 @@ jobs:
   publish:
     needs: build-and-scan
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       # GitHub can rerun this job without rerunning its successful dependencies.
       - name: Require current stable Sonar evidence

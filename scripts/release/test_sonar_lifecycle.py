@@ -237,11 +237,15 @@ class LifecycleWriterTests(unittest.TestCase):
                 'workflow_run': {'id': 123, 'run_attempt': 2, 'head_sha': SOURCE, 'head_branch': 'v2.0.58',
                                  'path': '.github/workflows/release.yml', 'event': 'push'}}
 
-    def environment(self, root):
-        return dict(os.environ, GITHUB_REPOSITORY=bridge.REPOSITORY, GITHUB_EVENT_NAME='workflow_run',
-                    GITHUB_REF='refs/heads/main', GITHUB_WORKFLOW_REF=bridge.REPOSITORY + '/' + bridge.WORKFLOW + '@refs/heads/main',
-                    GITHUB_RUN_ID='456', GITHUB_RUN_ATTEMPT='1', GITHUB_SHA=CONTROL,
-                    GITHUB_EVENT_PATH=str(root / 'event.json'), RUNNER_TEMP=str(root), GITHUB_OUTPUT=str(root / 'output'))
+    def environment(self, root, mode='stable-release-bridge'):
+        environment = dict(os.environ, GITHUB_REPOSITORY=bridge.REPOSITORY, GITHUB_EVENT_NAME='workflow_run',
+                           GITHUB_REF='refs/heads/main', GITHUB_WORKFLOW_REF=bridge.REPOSITORY + '/' + bridge.WORKFLOW + '@refs/heads/main',
+                           GITHUB_RUN_ID='456', GITHUB_RUN_ATTEMPT='1', GITHUB_SHA=CONTROL,
+                           GITHUB_EVENT_PATH=str(root / 'event.json'), RUNNER_TEMP=str(root), GITHUB_OUTPUT=str(root / 'output'))
+        environment.pop('SONAR_CREDENTIAL_MODE', None)
+        if mode is not None:
+            environment['SONAR_CREDENTIAL_MODE'] = mode
+        return environment
 
     def invalid_events(self):
         valid = json.dumps(self.event(), separators=(',', ':'))
@@ -279,6 +283,24 @@ class LifecycleWriterTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(marker_path.stat().st_mode), 0o600)
             self.assertLess(len(marker_path.read_bytes()), 2048)
             self.assertEqual((root / 'output').read_text(), 'source_key=123-2\n')
+
+    def test_native_marker_routes_previous_sources_only_in_legacy_bridge_mode(self):
+        sources = (('.github/workflows/ci.yml', 'pull_request', 'pull/topic'),
+                   ('.github/workflows/ci.yml', 'push', 'main'),
+                   ('.github/workflows/staging.yml', 'workflow_dispatch', 'prototype-ssdf.1'),
+                   ('.github/workflows/release.yml', 'push', 'v2.0.58'))
+        for mode in ('bridge', 'stable-release-bridge', '', None, 'legacy'):
+            for path, event_name, branch in sources:
+                with self.subTest(mode=mode, path=path, branch=branch), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    event = self.event()
+                    event['workflow_run'].update(path=path, event=event_name, head_branch=branch)
+                    (root / 'event.json').write_text(json.dumps(event))
+                    proc = subprocess.run([sys.executable, '-I', '-S', '-c', self.writer()], env=self.environment(root, mode),
+                                          cwd=root, capture_output=True, text=True, timeout=10)
+                    admitted = mode == 'bridge' or (mode == 'stable-release-bridge' and path.endswith('/release.yml'))
+                    self.assertEqual(proc.returncode == 0, admitted, proc.stderr)
+                    self.assertEqual((root / 'sonar-lifecycle/lifecycle.json').is_file(), admitted)
 
     def test_native_marker_rejects_invalid_events_before_any_write(self):
         for label, raw, rejection in self.invalid_events():

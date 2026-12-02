@@ -1,10 +1,16 @@
 """Exercise the stable release workflow's fail-closed shell boundaries."""
+import base64
+import hashlib
+import io
+import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
+import urllib.request
 
 from test_ci_source_identity import WORKFLOW, source_jobs
 
@@ -16,6 +22,7 @@ REPOSITORY = "lorconksu/veyport"
 PROFILE = "e707b1213f1b2c0b1fd0375b175a0f625338d6dd448a9b84a03d817ff9811b5e"
 RUN = {"GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "2", "GITHUB_SHA": REVISION}
 BINDING = "123-2-" + REVISION
+WORKFLOWS = (".github/workflows/release.yml", ".github/workflows/ci.yml", ".github/workflows/delivery.yml")
 STABLE = {
     "GITHUB_REPOSITORY": REPOSITORY,
     "GITHUB_REF": REF,
@@ -45,6 +52,88 @@ def run_step(job, name, environment):
 
 
 class StableSonarConsumerTests(unittest.TestCase):
+    def invoke_identity(self, output, changes=None, responses=None):
+        workflow = WORKFLOW.with_name("release.yml").read_text()
+        identity = workflow.split("  identity:\n", 1)[1].split("  required-ci:\n", 1)[0]
+        self.assertNotIn("actions/checkout", identity)
+        self.assertIn("permissions:\n      contents: read\n", identity)
+        step = workflow_step(identity, "Require exact stable release tag")
+        script = step.split("python3 -I -S - <<'PY'\n", 1)[1].split("          PY\n", 1)[0]
+        script = "\n".join(line[10:] for line in script.splitlines())
+        env = {**STABLE, **RUN, "GITHUB_REF_NAME": "v2.0.58", "GITHUB_REF_TYPE": "tag",
+               "GITHUB_WORKFLOW_SHA": REVISION, "GITHUB_REPOSITORY_ID": "1188082218",
+               "RUNNER_ENVIRONMENT": "github-hosted", "GITHUB_OUTPUT": str(output), "GITHUB_TOKEN": "fixture"}
+        data = {path: path.encode() for path in WORKFLOWS}
+        registry = {"schema": 2, "authority": "approved-workflow-and-producer-source-bytes/v2",
+                    "workflow_sha256": {path: hashlib.sha256(raw).hexdigest() for path, raw in data.items()}}
+        registry_path = "scripts/release/sonar-approved-workflows.json"
+
+        def contents(path, raw):
+            return {"path": path, "type": "file", "encoding": "base64", "size": len(raw),
+                    "content": base64.b64encode(raw).decode()}
+
+        fixtures = {f"contents/{path}?ref={REVISION}": contents(path, raw) for path, raw in data.items()}
+        fixtures.update({f"contents/{registry_path}?ref={PIN}": contents(registry_path, json.dumps(registry).encode()),
+                         "commits/refs%2Ftags%2Fv2.0.58": {"sha": REVISION},
+                         f"compare/{PIN}...main?per_page=1": {"status": "ahead", "merge_base_commit": {"sha": PIN}},
+                         f"compare/{REVISION}...main?per_page=1": {"status": "ahead", "merge_base_commit": {"sha": REVISION}}})
+        fixtures.update(responses or {})
+        calls = []
+
+        class FixtureOpener:
+            def open(self, request, timeout):
+                prefix = f"https://api.github.com/repos/{REPOSITORY}/"
+                if not request.full_url.startswith(prefix) or request.get_method() != "GET" or timeout != 20:
+                    raise AssertionError("Unexpected Release identity request")
+                endpoint = request.full_url.removeprefix(prefix)
+                calls.append(endpoint)
+                if endpoint not in fixtures:
+                    raise AssertionError("Unexpected Release identity endpoint")
+                value = fixtures[endpoint]
+                if isinstance(value, list):
+                    value = value.pop(0)
+                return io.BytesIO(value if isinstance(value, bytes) else json.dumps(value).encode())
+
+        with patch.dict(os.environ, {**env, **(changes or {})}, clear=True), \
+                patch.object(urllib.request, "build_opener", return_value=FixtureOpener()):
+            exec(compile(script, "<release-identity>", "exec"), {})
+        return calls
+
+    def test_release_admits_verified_main_tag_before_checking_out_any_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            for event in ("push", "workflow_dispatch"):
+                with self.subTest(event=event):
+                    output.unlink(missing_ok=True)
+                    calls = self.invoke_identity(output, changes={"GITHUB_EVENT_NAME": event})
+                    self.assertEqual(output.read_text(), "version=2.0.58\n")
+                    self.assertEqual(calls[-1], "commits/refs%2Ftags%2Fv2.0.58")
+                    for path in WORKFLOWS:
+                        self.assertIn(f"contents/{path}?ref={REVISION}", calls)
+
+    def test_release_refuses_unreviewed_main_ref_pin_or_workflow(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            for changes, responses in (
+                ({"GITHUB_REF_NAME": "v02.0.58", "GITHUB_REF": "refs/tags/v02.0.58",
+                  "GITHUB_WORKFLOW_REF": f"{REPOSITORY}/.github/workflows/release.yml@refs/tags/v02.0.58"}, {}),
+                ({"GITHUB_WORKFLOW_SHA": "b" * 40}, {}),
+                ({"SONAR_CREDENTIAL_MODE": "bridge"}, {}),
+                ({"SONAR_BRIDGE_TOOLING_REVISION": "main"}, {}),
+                ({"AGE_RECIPIENT": ""}, {}),
+                ({}, {"commits/refs%2Ftags%2Fv2.0.58": {"sha": "b" * 40}}),
+                ({}, {"commits/refs%2Ftags%2Fv2.0.58": [{"sha": REVISION}, {"sha": "b" * 40}]}),
+                ({}, {f"compare/{REVISION}...main?per_page=1": {"status": "diverged", "merge_base_commit": {"sha": "c" * 40}}}),
+                ({}, {f"compare/{PIN}...main?per_page=1": {"status": "behind", "merge_base_commit": {"sha": "c" * 40}}}),
+                ({}, {f"contents/{WORKFLOWS[1]}?ref={REVISION}": b'{"type":"file","type":"file"}'}),
+                ({}, {f"contents/{WORKFLOWS[1]}?ref={REVISION}": b"x" * ((2 << 20) + 1)}),
+                ({}, {f"contents/{WORKFLOWS[1]}?ref={REVISION}": {"path": WORKFLOWS[1], "type": "file", "encoding": "base64", "size": 1, "content": "eA=="}}),
+            ):
+                with self.subTest(changes=changes, endpoints=tuple(responses)):
+                    with self.assertRaises(SystemExit):
+                        self.invoke_identity(output, changes, responses)
+                    self.assertFalse(output.exists())
+
     def test_stable_tag_never_targets_the_legacy_environment_and_delivery_requires_verify_job(self):
         jobs = source_jobs()
         credentialed = {name for name, job in jobs.items() if 'environment: ssdf-sonar-scan' in job}
@@ -56,7 +145,11 @@ class StableSonarConsumerTests(unittest.TestCase):
         release = WORKFLOW.with_name("release.yml").read_text()
         required_ci = release.split("  required-ci:\n", 1)[1].split("  verify-sonar:\n", 1)[0]
         self.assertIn("stable_sonar_required: true", required_ci)
-        self.assertNotIn("SONAR_TOKEN", required_ci)
+        self.assertNotIn("secrets:", required_ci)
+        self.assertNotRegex(required_ci, r"(?m)^      (actions|contents): write$")
+        for name in ("smoke", "e2e"):
+            login = workflow_step(jobs[name], "Log in to Docker Hub")
+            self.assertIn("if: ${{ !inputs.stable_sonar_required }}", login)
         delivery = release.split("  delivery:\n", 1)[1]
         self.assertIn("    needs: [identity, required-ci, verify-sonar]\n", delivery)
         self.assertIn("stable_sonar_binding: ${{ needs.required-ci.outputs.stable_sonar_binding }}", delivery)
