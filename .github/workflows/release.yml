@@ -34,19 +34,39 @@ jobs:
       attestations: write
     needs: identity
     uses: ./.github/workflows/ci.yml
+    with:
+      stable_sonar_required: true
     secrets:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
       DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
       GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
 
-  delivery:
+  verify-sonar:
     needs: [identity, required-ci]
+    if: ${{ !cancelled() && needs.identity.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Require verified stable Sonar quality gate
+        env:
+          CI_RESULT: ${{ needs.required-ci.result }}
+          SONAR_BINDING: ${{ needs.required-ci.outputs.stable_sonar_binding }}
+        run: |
+          set -euo pipefail
+          if [[ "$CI_RESULT" != success || "$SONAR_BINDING" != "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$GITHUB_SHA" ]]; then
+            echo 'Release requires successful CI and a verified stable Sonar quality gate for this run, attempt and revision.' >&2
+            exit 1
+          fi
+
+  delivery:
+    needs: [identity, required-ci, verify-sonar]
     uses: ./.github/workflows/delivery.yml
     with:
       version: ${{ needs.identity.outputs.version }}
       tag: ${{ github.ref_name }}
       prototype: false
+      stable_sonar_binding: ${{ needs.required-ci.outputs.stable_sonar_binding }}
     secrets:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
       DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

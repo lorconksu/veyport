@@ -321,7 +321,7 @@ class CoverageWorkflowContractTests(unittest.TestCase):
             match=re.search(r'^    timeout-minutes: ([0-9]+)$',block,re.M)
             self.assertIsNotNone(match,'unbounded required job');return int(match[1])
         self.assertIn('if-no-files-found: error',jobs['integration'])
-        expected={'unit':60,'server-tests':45,'test':10,'integration':20,'sonarcloud':20}
+        expected={'unit':60,'server-tests':45,'test':10,'integration':20,'sonarcloud-legacy':20,'sonarcloud':205}
         for job,value in expected.items():self.assertEqual(minutes(jobs[job]),value,job)
         self.assertEqual(minutes(bridge_jobs['intake']),130);self.assertEqual(minutes(bridge_jobs['scan']),30)
         intake_seconds=int(re.search(r'intake --output [^\n]+ --timeout ([0-9]+)',trusted)[1])
@@ -331,16 +331,13 @@ class CoverageWorkflowContractTests(unittest.TestCase):
         for command in ('prepare','descriptor'):
             self.assertRegex(trusted,command+r'[^\n]+ --timeout 300')
         self.assertIn('        timeout-minutes: 10',bridge_jobs['scan'])
-        if 'sonar-scan' in jobs:
-            for job,value in {'sonar-coverage-attestation':10,'sonar-context':10,'sonar-scan':190}.items():self.assertEqual(minutes(jobs[job]),value)
-            self.assertIn('--timeout 10800',jobs['sonar-scan'])
-            # Source can finish early while intake uses a legitimate throttle
-            # allowance. Do not subtract the maximum source duration as though
-            # it were a guaranteed minimum before the consumer starts.
-            self.assertGreaterEqual(10800,minutes(bridge_jobs['intake'])*60+30*60+10*60+10*60)
-            self.assertGreaterEqual(minutes(jobs['sonar-scan'])*60,10800+10*60)
-        else:
-            self.assertIn('Hold legacy stable-tag Sonar scans',jobs['sonarcloud'])
+        self.assertEqual(minutes(jobs['sonar-coverage-attestation']), 10)
+        waits = [int(value) for value in re.findall(r'\bwait --revision [^\n]+ --timeout ([0-9]+)', jobs['sonarcloud'])]
+        capture = int(re.search(r'\bcapture --public-project-results [^\n]+ --timeout ([0-9]+)', jobs['sonarcloud'])[1])
+        self.assertEqual(waits, [10800, 120])
+        # Source may finish early while intake consumes its full budget.
+        self.assertGreaterEqual(waits[0], minutes(bridge_jobs['intake'])*60 + minutes(bridge_jobs['scan'])*60 + 20*60)
+        self.assertGreaterEqual(minutes(jobs['sonarcloud'])*60, sum(waits) + capture + 10*60)
 
     def test_actual_integration_step_requires_both_reports_without_rerunning_tests(self):
         text=(self.root/'.github/workflows/ci.yml').read_text();job=workflow_jobs(text)['integration']

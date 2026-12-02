@@ -1,9 +1,10 @@
-"""Exercise the one-time, main-only coverage signing qualification in CI."""
+"""Exercise the isolated stable-release coverage signer in reusable CI."""
 import io
 import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -13,28 +14,36 @@ from test_ci_source_identity import WORKFLOW, source_jobs
 
 
 RUN = 123
+ATTEMPT = 2
 REVISION = 'a' * 40
-PREDECESSOR = 'b2e6056cf83defac3ad84c16413f055dd9434694'
-SCOPE = ("github.repository == 'lorconksu/veyport' && github.event_name == 'push' "
-         "&& github.ref == 'refs/heads/main' && github.run_attempt == '1' "
-         "&& github.workflow_ref == 'lorconksu/veyport/.github/workflows/ci.yml@refs/heads/main' "
-         f"&& github.event.before == '{PREDECESSOR}'")
+TAG = 'v2.0.58'
+REF = 'refs/tags/' + TAG
+RELEASE = '.github/workflows/release.yml'
+CALLED_CI = {'path': 'lorconksu/veyport/.github/workflows/ci.yml@' + REVISION, 'ref': REF, 'sha': REVISION}
+REPO = {'id': 1188082218, 'full_name': 'lorconksu/veyport', 'private': False}
+SCOPE = ("inputs.stable_sonar_required && vars.SONAR_CREDENTIAL_MODE == 'stable-release-bridge' "
+         "&& github.repository == 'lorconksu/veyport' && github.ref_type == 'tag' "
+         "&& (github.event_name == 'push' || github.event_name == 'workflow_dispatch') "
+         "&& startsWith(github.ref, 'refs/tags/v') "
+         "&& github.workflow_ref == format('lorconksu/veyport/.github/workflows/release.yml@{0}', github.ref)")
 
 
-def job_fixture():
-    run = {'id': RUN, 'run_attempt': 1, 'head_sha': REVISION, 'head_branch': 'main',
-           'event': 'push', 'path': '.github/workflows/ci.yml'}
-    metadata = {'actions/runs/123': run,
-                'git/commits/' + REVISION: {'sha': REVISION, 'parents': [{'sha': PREDECESSOR}]}}
-    env = {'GITHUB_REPOSITORY': 'lorconksu/veyport', 'GITHUB_EVENT_NAME': 'push',
-           'GITHUB_REF': 'refs/heads/main', 'GITHUB_RUN_ID': str(RUN),
-           'GITHUB_RUN_ATTEMPT': '1', 'GITHUB_SHA': REVISION, 'GITHUB_TOKEN': 'fixture',
-           'GITHUB_WORKFLOW_REF': 'lorconksu/veyport/.github/workflows/ci.yml@refs/heads/main',
-           'PUSH_PREDECESSOR': PREDECESSOR}
+def job_fixture(event='push'):
+    run = {'id': RUN, 'run_attempt': ATTEMPT, 'head_sha': REVISION, 'head_branch': TAG,
+           'event': event, 'path': RELEASE, 'status': 'in_progress', 'repository': REPO,
+           'head_repository': REPO, 'referenced_workflows': [CALLED_CI]}
+    metadata = {'actions/runs/123': run.copy(), 'actions/runs/123/attempts/2': run.copy(),
+                'commits/refs%2Ftags%2F' + TAG: {'sha': REVISION},
+                'compare/' + REVISION + '...main': {'status': 'ahead', 'merge_base_commit': {'sha': REVISION}}}
+    env = {'GITHUB_REPOSITORY': 'lorconksu/veyport', 'GITHUB_EVENT_NAME': event,
+           'GITHUB_REF': REF, 'GITHUB_RUN_ID': str(RUN), 'GITHUB_REF_TYPE': 'tag',
+           'GITHUB_RUN_ATTEMPT': str(ATTEMPT), 'GITHUB_SHA': REVISION, 'GITHUB_TOKEN': 'fixture',
+           'GITHUB_WORKFLOW_REF': 'lorconksu/veyport/' + RELEASE + '@' + REF,
+           'SONAR_CREDENTIAL_MODE': 'stable-release-bridge', 'STABLE_SONAR_REQUIRED': 'true'}
     expected = {}
     for group, name, artifact_id, character in (
             ('unit', 'coverage-v1', 42, 'b'), ('integration', 'coverage-integration-v1', 43, 'c')):
-        name = f'{name}-{RUN}-1'
+        name = f'{name}-{RUN}-{ATTEMPT}'
         digest = character * 64
         metadata[f'actions/artifacts/{artifact_id}'] = {'id': artifact_id, 'name': name,
             'digest': 'sha256:' + digest, 'expired': False, 'workflow_run': {'id': RUN, 'head_sha': REVISION}}
@@ -86,12 +95,13 @@ class SonarCoverageProducerTests(unittest.TestCase):
         config, marker, script = resolver.partition('\n        run: |\n')
         self.assertTrue(marker, 'isolated resolver is missing')
         self.assertEqual(config.splitlines(), [
-            'name: Resolve the two exact coverage ZIP identities from this main run',
+            'name: Resolve the two exact coverage ZIP identities from this stable release attempt',
             '        id: coverage',
             '        working-directory: ${{ runner.temp }}',
             '        env:',
             '          GITHUB_TOKEN: ${{ github.token }}',
-            '          PUSH_PREDECESSOR: ${{ github.event.before }}',
+            '          SONAR_CREDENTIAL_MODE: ${{ vars.SONAR_CREDENTIAL_MODE }}',
+            '          STABLE_SONAR_REQUIRED: ${{ inputs.stable_sonar_required }}',
             '          UNIT_ARTIFACT_ID: ${{ needs.test.outputs.qualification-coverage-id }}',
             '          UNIT_ARTIFACT_DIGEST: ${{ needs.test.outputs.qualification-coverage-digest }}',
             '          INTEGRATION_ARTIFACT_ID: ${{ needs.integration.outputs.qualification-coverage-id }}',
@@ -113,7 +123,7 @@ class SonarCoverageProducerTests(unittest.TestCase):
                 '          show-summary: false',
             ])
 
-    def test_fresh_main_signer_is_isolated_from_source_and_credentials(self):
+    def test_fresh_stable_signer_is_isolated_from_source_and_credentials(self):
         workflow_header = WORKFLOW.read_text().split('\njobs:\n', 1)[0]
         self.assertNotRegex(workflow_header, r'''(?m)^["']?(env|defaults)["']? *:''')
         self.assert_signer_contract(source_jobs()['sonar-coverage-attestation'])
@@ -151,7 +161,8 @@ class SonarCoverageProducerTests(unittest.TestCase):
                 self.assertEqual(len(steps), 2)
                 upload = steps[1].split('\n      - ', 1)[0]
                 self.assertIn('        if: ' + SCOPE + '\n        id: qualification-coverage\n', upload)
-                self.assertIn('        continue-on-error: true\n', upload)
+                self.assertNotIn('        continue-on-error:', upload)
+                self.assertIn('for legacy Sonar\n        if: ${{ !inputs.stable_sonar_required }}\n', block)
                 names = (legacy, prefix + '-${{ github.run_id }}-${{ github.run_attempt }}')
                 self.assertIn(f'          name: {names[1]}\n', upload)
                 profiles = []
@@ -161,7 +172,18 @@ class SonarCoverageProducerTests(unittest.TestCase):
                     self.assertIsNotNone(match, artifact)
                     profiles.append(match[1])
                 self.assertEqual(profiles[0], profiles[1])
-                self.assertIn('          name: ' + legacy + '\n', jobs['sonarcloud'])
+                self.assertIn('          name: ' + legacy + '\n', jobs.get('sonarcloud-legacy', jobs['sonarcloud']))
+
+    def test_current_attempt_downloads_only_current_stable_unit_and_shard_evidence(self):
+        jobs = source_jobs()
+        for job, stable_pattern, legacy_pattern in (
+                ('unit', 'stable-coverage-units-{0}', 'coverage-units'),
+                ('server-tests', 'stable-coverage-server-shard-{0}', 'coverage-server-shard-')):
+            with self.subTest(job=job):
+                self.assertIn('inputs.stable_sonar_required && format(\'' + stable_pattern, jobs[job])
+                self.assertIn('inputs.stable_sonar_required && format(\'' + stable_pattern, jobs['test'])
+                self.assertIn(legacy_pattern, jobs[job])
+                self.assertIn(legacy_pattern, jobs['test'])
 
     def run_resolver(self, metadata, env, output):
         job = source_jobs().get('sonar-coverage-attestation', '')
@@ -181,19 +203,23 @@ class SonarCoverageProducerTests(unittest.TestCase):
             exec(compile(script, '<coverage identity resolver>', 'exec'), {})
 
     def test_resolver_returns_only_exact_artifact_subjects(self):
-        metadata, env, expected = job_fixture()
-        with tempfile.TemporaryDirectory() as directory:
-            output = Path(directory) / 'output'
-            self.run_resolver(metadata, env, output)
-            self.assertEqual(dict(line.split('=', 1) for line in output.read_text().splitlines()), expected)
+        for event in ('push', 'workflow_dispatch'):
+            metadata, env, expected = job_fixture(event)
+            with self.subTest(event=event), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / 'output'
+                self.run_resolver(metadata, env, output)
+                self.assertEqual(dict(line.split('=', 1) for line in output.read_text().splitlines()), expected)
 
     def test_resolver_rejects_changed_run_or_artifact_before_emitting_any_subject(self):
         for key, changes in (
-                ('actions/runs/123', {'run_attempt': 2}),
+                ('actions/runs/123', {'run_attempt': 3}),
+                ('actions/runs/123/attempts/2', {'run_attempt': 1}),
                 ('actions/runs/123', {'head_sha': 'b' * 40}),
-                ('git/commits/' + REVISION, {'parents': [{'sha': 'b' * 40}, {'sha': PREDECESSOR}]}),
+                ('actions/runs/123/attempts/2', {'referenced_workflows': [{**CALLED_CI, 'ref': 'refs/heads/' + TAG}]}),
+                ('commits/refs%2Ftags%2F' + TAG, {'sha': 'b' * 40}),
+                ('compare/' + REVISION + '...main', {'status': 'diverged'}),
                 ('actions/artifacts/43', {'expired': True}),
-                ('actions/artifacts/43', {'name': 'coverage-integration-v1-123-2'}),
+                ('actions/artifacts/43', {'name': 'coverage-integration-v1-123-1'}),
                 ('actions/artifacts/43', {'digest': 'sha256:' + 'f' * 64}),
                 ('actions/artifacts/43', {'workflow_run': {'id': 198, 'head_sha': REVISION}})):
             with self.subTest(changes=changes), tempfile.TemporaryDirectory() as directory:
@@ -213,10 +239,12 @@ class SonarCoverageProducerTests(unittest.TestCase):
                 self.run_resolver(metadata, env, output)
             self.assertFalse(output.exists())
 
-    def test_resolver_withholds_pr_tag_retries_and_other_main_pushes_before_api(self):
-        for changes in ({'GITHUB_EVENT_NAME': 'pull_request'}, {'GITHUB_REF': 'refs/tags/v2.0.58'},
-                        {'GITHUB_RUN_ATTEMPT': '2'}, {'PUSH_PREDECESSOR': 'f' * 40},
-                        {'GITHUB_WORKFLOW_REF': 'lorconksu/veyport/.github/workflows/release.yml@refs/heads/main'},
+    def test_resolver_withholds_subjects_for_nonrelease_or_disabled_mode_before_api(self):
+        for changes in ({'GITHUB_EVENT_NAME': 'pull_request'}, {'GITHUB_REF': 'refs/heads/' + TAG},
+                        {'GITHUB_REF': REF + '-rc.1'}, {'GITHUB_REF_TYPE': 'branch'},
+                        {'GITHUB_RUN_ATTEMPT': '0'}, {'SONAR_CREDENTIAL_MODE': 'bridge'},
+                        {'STABLE_SONAR_REQUIRED': 'false'},
+                        {'GITHUB_WORKFLOW_REF': 'lorconksu/veyport/.github/workflows/staging.yml@' + REF},
                         {'GITHUB_REPOSITORY': 'somewhere/veyport'}):
             with self.subTest(changes=changes), tempfile.TemporaryDirectory() as directory:
                 _, env, _ = job_fixture()
@@ -224,3 +252,58 @@ class SonarCoverageProducerTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.run_resolver({}, {**env, **changes}, output)
                 self.assertFalse(output.exists())
+
+
+class DeliveryAttemptTests(unittest.TestCase):
+    def delivery_jobs(self):
+        workflow = WORKFLOW.with_name('delivery.yml').read_text().split('\njobs:\n', 1)[1]
+        return {match[1]: match[2] for match in re.finditer(r'(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)', workflow)}
+
+    def run_guard(self, job, environment):
+        match = re.search(r'(?ms)^      - name: Require current stable Sonar evidence\n(.*?)(?=^      - |\Z)', job)
+        self.assertIsNotNone(match, 'Delivery must validate evidence on each job invocation')
+        self.assertLess(job.index(match[0]), job.index('actions/checkout@'))
+        script = match[1].split('        run: |\n', 1)[1]
+        return subprocess.run(['bash', '-c', '\n'.join(line[10:] for line in script.splitlines())],
+                              env=environment, capture_output=True)
+
+    def test_current_gate_and_build_evidence_can_proceed_in_each_full_attempt(self):
+        jobs = self.delivery_jobs()
+        for attempt in ('1', '2'):
+            with self.subTest(attempt=attempt), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / 'output'
+                binding = f'{RUN}-{attempt}-{REVISION}'
+                environment = {**job_fixture()[1], 'GITHUB_RUN_ATTEMPT': attempt, 'PROTOTYPE': 'false',
+                               'SONAR_BINDING': binding, 'GITHUB_OUTPUT': str(output)}
+                result = self.run_guard(jobs['build-and-scan'], environment)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(output.read_text(), f'binding={binding}\n')
+                result = self.run_guard(jobs['publish'], {**environment, 'BUILD_BINDING': binding,
+                                                         'VERIFIED_ARTIFACT_ID': '42'})
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_publish_only_retry_rejects_an_earlier_gate_or_build_before_checkout(self):
+        jobs = self.delivery_jobs()
+        current = f'{RUN}-{ATTEMPT}-{REVISION}'
+        previous = f'{RUN}-1-{REVISION}'
+        env = {**job_fixture()[1], 'PROTOTYPE': 'false', 'SONAR_BINDING': current,
+               'BUILD_BINDING': current, 'VERIFIED_ARTIFACT_ID': '42'}
+        for changes in ({'SONAR_BINDING': previous}, {'BUILD_BINDING': previous}, {'SONAR_BINDING': ''},
+                        {'SONAR_BINDING': f'456-{ATTEMPT}-{REVISION}'}, {'VERIFIED_ARTIFACT_ID': ''},
+                        {'VERIFIED_ARTIFACT_ID': '42,43'}, {'PROTOTYPE': 'true'},
+                        {'GITHUB_WORKFLOW_REF': 'lorconksu/veyport/.github/workflows/ci.yml@' + REF}):
+            with self.subTest(changes=changes):
+                self.assertNotEqual(self.run_guard(jobs['publish'], {**env, **changes}).returncode, 0)
+
+    def test_prototype_staging_keeps_its_existing_artifact_and_requires_no_sonar_binding(self):
+        jobs = self.delivery_jobs()
+        env = {**job_fixture('workflow_dispatch')[1], 'PROTOTYPE': 'true', 'SONAR_BINDING': '',
+               'GITHUB_REF': 'refs/heads/feature',
+               'GITHUB_WORKFLOW_REF': 'lorconksu/veyport/.github/workflows/staging.yml@refs/heads/feature'}
+        for job in ('build-and-scan', 'publish'):
+            with self.subTest(job=job):
+                self.assertEqual(self.run_guard(jobs[job], env).returncode, 0)
+        self.assertIn("format('verified-delivery-v1-{0}-{1}', github.run_id, github.run_attempt)", jobs['build-and-scan'])
+        self.assertIn("name: ${{ inputs.prototype && 'verified-delivery' || '' }}", jobs['publish'])
+        self.assertIn("artifact-ids: ${{ !inputs.prototype && needs.build-and-scan.outputs.verified-artifact-id || '' }}",
+                      jobs['publish'])

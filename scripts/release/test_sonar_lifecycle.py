@@ -234,7 +234,8 @@ class LifecycleWriterTests(unittest.TestCase):
 
     def event(self):
         return {'action': 'in_progress', 'repository': {'full_name': bridge.REPOSITORY},
-                'workflow_run': {'id': 123, 'run_attempt': 2, 'head_sha': SOURCE}}
+                'workflow_run': {'id': 123, 'run_attempt': 2, 'head_sha': SOURCE, 'head_branch': 'v2.0.58',
+                                 'path': '.github/workflows/release.yml', 'event': 'push'}}
 
     def environment(self, root):
         return dict(os.environ, GITHUB_REPOSITORY=bridge.REPOSITORY, GITHUB_EVENT_NAME='workflow_run',
@@ -253,9 +254,15 @@ class LifecycleWriterTests(unittest.TestCase):
         oversized = json.dumps(padded, separators=(',', ':'))
         self.assertEqual(len(oversized.encode()), (1 << 20) + 1)
         rejection = 'ValueError: Exact main workflow event required for lifecycle marker'
+        others = []
+        for key, value in (('path', '.github/workflows/staging.yml'), ('event', 'pull_request'),
+                           ('head_branch', 'v2.0.58-rc.1')):
+            event = self.event()
+            event['workflow_run'][key] = value
+            others.append((key, json.dumps(event), rejection))
         return [('duplicate-key', duplicate, rejection),
                 ('non-object', '[]', "AttributeError: 'list' object has no attribute 'get'"),
-                ('oversize', oversized, rejection)]
+                ('oversize', oversized, rejection), *others]
 
     def test_native_marker_uses_exact_event_without_checkout_or_candidate_code(self):
         with tempfile.TemporaryDirectory() as directory:

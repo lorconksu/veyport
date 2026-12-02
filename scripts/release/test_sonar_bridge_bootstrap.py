@@ -105,7 +105,7 @@ def producer_blob(path):
 
 def producer_registry():
     return {'schema': 2, 'authority': 'approved-workflow-and-producer-source-bytes/v2',
-            'workflow_sha256': {v: bridge.sha(b'reviewed control bytes') for v in bridge.SOURCE_WORKFLOWS},
+            'workflow_sha256': {v: bridge.sha(b'reviewed control bytes') for v in bridge.APPROVED_WORKFLOW_FILES},
             'producer_sha256': {v: bridge.sha(producer_bytes(v)) for v in bridge.PRODUCER_CONTROLS}}
 
 
@@ -737,7 +737,8 @@ class BootstrapBoundaryTests(unittest.TestCase):
     def test_credentialed_workflow_is_main_producer_with_protected_environment(self):
         root = Path(__file__).resolve().parents[2]
         workflow = (root / bridge.WORKFLOW).read_text()
-        self.assertIn("if: vars.SONAR_CREDENTIAL_MODE == 'bridge'", workflow)
+        self.assertIn("vars.SONAR_CREDENTIAL_MODE == 'stable-release-bridge'", workflow)
+        self.assertIn('workflows: [Release]', workflow)
         self.assertIn('environment: ssdf-sonar-scan', workflow)
         self.assertIn('types: [in_progress]', workflow)
         self.assertNotIn('workflow_dispatch:', workflow)
@@ -750,6 +751,116 @@ class BootstrapBoundaryTests(unittest.TestCase):
 
     def test_committed_candidate_fixture_matches_immutable_profile(self):
         self.assertEqual(bridge.sha(PINNED_PROFILE), bridge.PROFILE)
+        self.assertEqual(Path(__file__).resolve().with_name('sonar-stable-release.properties').read_bytes(), PINNED_PROFILE)
+
+
+class StableReleaseBoundaryTests(unittest.TestCase):
+    def stable_source(self, event='push'):
+        run = source_run('.github/workflows/release.yml', event)
+        run['head_branch'] = 'v2.0.58'
+        run['referenced_workflows'][0]['ref'] = 'refs/tags/v2.0.58'
+        return run
+
+    def test_stable_mode_requires_an_exact_reusable_release_tag_on_both_run_views(self):
+        with patch.dict(os.environ, {'SONAR_CREDENTIAL_MODE': 'stable-release-bridge'}, clear=True):
+            for event in ('push', 'workflow_dispatch'):
+                with self.subTest(event=event):
+                    run = self.stable_source(event)
+                    self.assertEqual(bridge.run_source(FakeAPI(run), 123, 2, SOURCE), run)
+            for run in (source_run(), source_run('.github/workflows/staging.yml', 'workflow_dispatch'),
+                        self.stable_source('pull_request')):
+                with self.subTest(path=run['path'], event=run['event']), self.assertRaises(ValueError):
+                    bridge.run_source(FakeAPI(run), 123, 2, SOURCE)
+            for branch, ref in (('v02.0.58', 'refs/tags/v02.0.58'),
+                                ('v2.0.58-rc.1', 'refs/tags/v2.0.58-rc.1'),
+                                ('v2.0.58', 'refs/heads/v2.0.58'),
+                                ('v2.0.58', 'refs/tags/v2.0.59')):
+                run = self.stable_source()
+                run['head_branch'], run['referenced_workflows'][0]['ref'] = branch, ref
+                with self.subTest(ref=ref), self.assertRaises(ValueError):
+                    bridge.run_source(FakeAPI(run), 123, 2, SOURCE)
+            api = FakeAPI(self.stable_source())
+            get = api.get
+            def wrong_current(path, **kwargs):
+                result = get(path, **kwargs)
+                if path == 'actions/runs/123':
+                    result['referenced_workflows'][0]['ref'] = 'refs/heads/v2.0.58'
+                return result
+            api.get = wrong_current
+            with self.assertRaises(ValueError):
+                bridge.run_source(api, 123, 2, SOURCE)
+
+    def test_stable_intake_rejects_off_main_tag_before_reading_coverage(self):
+        api = FakeAPI(self.stable_source())
+        get = api.get
+        def off_main(path, **kwargs):
+            if path == 'compare/' + SOURCE + '...main':
+                return {'status': 'diverged'}
+            return get(path, **kwargs)
+        api.get = off_main
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch.dict(os.environ, {**producer_env(root), 'SONAR_CREDENTIAL_MODE': 'stable-release-bridge'}, clear=True):
+                with self.assertRaises(ValueError):
+                    bridge.intake(api, {'action': 'in_progress', 'repository': REPO,
+                                       'workflow_run': api.run}, root / 'intake', timeout=10)
+            self.assertFalse(any('/jobs?' in path for path in api.calls))
+
+    def test_stable_intake_rejects_unreviewed_release_workflow_before_coverage(self):
+        api = FakeAPI(self.stable_source())
+        get = api.get
+        def unreviewed(path, **kwargs):
+            result = get(path, **kwargs)
+            if path == 'contents/.github/workflows/release.yml?ref=' + SOURCE:
+                raw = b'unreviewed release caller\n'
+                result.update(size=len(raw), content=base64.b64encode(raw).decode())
+            return result
+        api.get = unreviewed
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch.dict(os.environ, {**producer_env(root), 'SONAR_CREDENTIAL_MODE': 'stable-release-bridge'}, clear=True):
+                with self.assertRaisesRegex(ValueError, 'Release workflow differs'):
+                    bridge.intake(api, {'action': 'in_progress', 'repository': REPO,
+                                       'workflow_run': api.run}, root / 'intake', timeout=10)
+            self.assertFalse(any('/jobs?' in path for path in api.calls))
+
+    def test_stable_early_intake_waits_only_for_a_missing_in_progress_ci_reference(self):
+        run = self.stable_source()
+        run['referenced_workflows'] = []
+        api = FakeAPI(run)
+        with patch.dict(os.environ, {'SONAR_CREDENTIAL_MODE': 'stable-release-bridge'}, clear=True):
+            self.assertIsNone(bridge.run_source(api, 123, 2, SOURCE, awaiting_stable_ci=True))
+            with self.assertRaises(ValueError):
+                bridge.run_source(api, 123, 2, SOURCE)
+            run.update(status='completed', conclusion='success')
+            with self.assertRaises(ValueError):
+                bridge.run_source(api, 123, 2, SOURCE, awaiting_stable_ci=True)
+
+    def test_stable_prepare_uses_the_reviewed_profile_from_the_main_tooling(self):
+        api = FakeAPI(self.stable_source())
+        get = api.get
+        def trusted_profile(path, **kwargs):
+            name = 'scripts/release/sonar-stable-release.properties'
+            if path == f'contents/{name}?ref={CONTROL}':
+                return {'type': 'file', 'path': name, 'encoding': 'base64', 'size': len(PINNED_PROFILE),
+                        'content': base64.b64encode(PINNED_PROFILE).decode()}
+            return get(path, **kwargs)
+        api.get = trusted_profile
+        provider = {'components/show': {'component': {'key': 'lorconksu_veyport', 'visibility': 'public'}},
+                    'settings/values': {'settings': [{'key': 'sonar.branch.longLivedBranches.regex', 'value': 'release-.*'}]},
+                    'project_branches/list': {'branches': []}}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = root / 'candidate'
+            workspace.mkdir()
+            properties = workspace / 'sonar-project.properties'
+            properties.write_bytes(b'sonar.exclusions=**/*\n')
+            with patch.dict(os.environ, {**producer_env(root), 'SONAR_CREDENTIAL_MODE': 'stable-release-bridge'}, clear=True), \
+                    patch.object(bridge, 'sonar_get', side_effect=lambda endpoint, *_: provider[endpoint]):
+                expected = bridge.intake(api, {'action': 'in_progress', 'repository': REPO,
+                                              'workflow_run': api.run}, root / 'intake', timeout=10)
+                self.assertEqual(bridge.prepare(api, root / 'intake/intake.json', workspace), expected)
+            self.assertEqual(properties.read_bytes(), PINNED_PROFILE)
 
 
 class SignedCoverageTransferTests(unittest.TestCase):
