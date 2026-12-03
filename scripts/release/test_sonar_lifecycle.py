@@ -234,13 +234,18 @@ class LifecycleWriterTests(unittest.TestCase):
 
     def event(self):
         return {'action': 'in_progress', 'repository': {'full_name': bridge.REPOSITORY},
-                'workflow_run': {'id': 123, 'run_attempt': 2, 'head_sha': SOURCE}}
+                'workflow_run': {'id': 123, 'run_attempt': 2, 'head_sha': SOURCE, 'head_branch': 'v2.0.58',
+                                 'path': '.github/workflows/release.yml', 'event': 'push'}}
 
-    def environment(self, root):
-        return dict(os.environ, GITHUB_REPOSITORY=bridge.REPOSITORY, GITHUB_EVENT_NAME='workflow_run',
-                    GITHUB_REF='refs/heads/main', GITHUB_WORKFLOW_REF=bridge.REPOSITORY + '/' + bridge.WORKFLOW + '@refs/heads/main',
-                    GITHUB_RUN_ID='456', GITHUB_RUN_ATTEMPT='1', GITHUB_SHA=CONTROL,
-                    GITHUB_EVENT_PATH=str(root / 'event.json'), RUNNER_TEMP=str(root), GITHUB_OUTPUT=str(root / 'output'))
+    def environment(self, root, mode='stable-release-bridge'):
+        environment = dict(os.environ, GITHUB_REPOSITORY=bridge.REPOSITORY, GITHUB_EVENT_NAME='workflow_run',
+                           GITHUB_REF='refs/heads/main', GITHUB_WORKFLOW_REF=bridge.REPOSITORY + '/' + bridge.WORKFLOW + '@refs/heads/main',
+                           GITHUB_RUN_ID='456', GITHUB_RUN_ATTEMPT='1', GITHUB_SHA=CONTROL,
+                           GITHUB_EVENT_PATH=str(root / 'event.json'), RUNNER_TEMP=str(root), GITHUB_OUTPUT=str(root / 'output'))
+        environment.pop('SONAR_CREDENTIAL_MODE', None)
+        if mode is not None:
+            environment['SONAR_CREDENTIAL_MODE'] = mode
+        return environment
 
     def invalid_events(self):
         valid = json.dumps(self.event(), separators=(',', ':'))
@@ -253,9 +258,15 @@ class LifecycleWriterTests(unittest.TestCase):
         oversized = json.dumps(padded, separators=(',', ':'))
         self.assertEqual(len(oversized.encode()), (1 << 20) + 1)
         rejection = 'ValueError: Exact main workflow event required for lifecycle marker'
+        others = []
+        for key, value in (('path', '.github/workflows/staging.yml'), ('event', 'pull_request'),
+                           ('head_branch', 'v2.0.58-rc.1')):
+            event = self.event()
+            event['workflow_run'][key] = value
+            others.append((key, json.dumps(event), rejection))
         return [('duplicate-key', duplicate, rejection),
                 ('non-object', '[]', "AttributeError: 'list' object has no attribute 'get'"),
-                ('oversize', oversized, rejection)]
+                ('oversize', oversized, rejection), *others]
 
     def test_native_marker_uses_exact_event_without_checkout_or_candidate_code(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -272,6 +283,24 @@ class LifecycleWriterTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(marker_path.stat().st_mode), 0o600)
             self.assertLess(len(marker_path.read_bytes()), 2048)
             self.assertEqual((root / 'output').read_text(), 'source_key=123-2\n')
+
+    def test_native_marker_routes_previous_sources_only_in_legacy_bridge_mode(self):
+        sources = (('.github/workflows/ci.yml', 'pull_request', 'pull/topic'),
+                   ('.github/workflows/ci.yml', 'push', 'main'),
+                   ('.github/workflows/staging.yml', 'workflow_dispatch', 'prototype-ssdf.1'),
+                   ('.github/workflows/release.yml', 'push', 'v2.0.58'))
+        for mode in ('bridge', 'stable-release-bridge', '', None, 'legacy'):
+            for path, event_name, branch in sources:
+                with self.subTest(mode=mode, path=path, branch=branch), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    event = self.event()
+                    event['workflow_run'].update(path=path, event=event_name, head_branch=branch)
+                    (root / 'event.json').write_text(json.dumps(event))
+                    proc = subprocess.run([sys.executable, '-I', '-S', '-c', self.writer()], env=self.environment(root, mode),
+                                          cwd=root, capture_output=True, text=True, timeout=10)
+                    admitted = mode == 'bridge' or (mode == 'stable-release-bridge' and path.endswith('/release.yml'))
+                    self.assertEqual(proc.returncode == 0, admitted, proc.stderr)
+                    self.assertEqual((root / 'sonar-lifecycle/lifecycle.json').is_file(), admitted)
 
     def test_native_marker_rejects_invalid_events_before_any_write(self):
         for label, raw, rejection in self.invalid_events():

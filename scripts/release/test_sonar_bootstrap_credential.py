@@ -76,11 +76,10 @@ class LegacyCredentialPreparationTests(unittest.TestCase):
             PYTHONPATH=str(self.source), SONAR_TOKEN='')
         self.assertFalse(self.canary.exists()); self.assertFalse(self.output.exists())
 
-    def run_prepare(self, control_sha=PIN, script=None):
+    def run_prepare(self, control_sha=PIN, script=None, github_responses=None):
         # The production pin/hash constants stay untouched. Only actual Git
-        # subprocess responses are isolated test doubles; no fetch/object-store
-        # dependency or runtime profile substitution is involved.
-        launcher = '''import subprocess
+        # subprocess and GitHub HTTPS responses are isolated test doubles.
+        launcher = '''import io, json, subprocess, urllib.request
 from pathlib import Path
 control = CONTROL_PATH
 source = SOURCE_PATH
@@ -94,9 +93,14 @@ def run(argv, **kwargs):
     raise AssertionError('Unexpected candidate command')
 subprocess.check_output = output
 subprocess.run = run
+def open_request(request, timeout, responses=GITHUB_RESPONSES):
+    if request.get_method() != 'GET' or request.full_url not in responses:
+        raise AssertionError('Unexpected GitHub request')
+    return io.BytesIO(json.dumps(responses[request.full_url]).encode())
+urllib.request.urlopen = open_request
 _native_script = SCRIPT
 exec(compile(_native_script, '<legacy-native>', 'exec'))
-'''.replace('CONTROL_PATH', repr(str(self.control))).replace('SOURCE_PATH', repr(str(self.source))).replace('CONTROL_SHA', repr(control_sha)).replace('SOURCE_SHA', repr(SOURCE)).replace('SCRIPT', repr(script if script is not None else code()))
+'''.replace('CONTROL_PATH', repr(str(self.control))).replace('SOURCE_PATH', repr(str(self.source))).replace('CONTROL_SHA', repr(control_sha)).replace('SOURCE_SHA', repr(SOURCE)).replace('GITHUB_RESPONSES', repr(github_responses or {})).replace('SCRIPT', repr(script if script is not None else code()))
         return subprocess.run([sys.executable, '-I', '-S', '-c', launcher], cwd=self.source,
                               env=self.env, capture_output=True, text=True, timeout=10)
 
@@ -128,6 +132,37 @@ exec(compile(_native_script, '<legacy-native>', 'exec'))
         result = self.run_prepare()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.output.read_text(), 'gate_args=-Dsonar.branch.name=main\n')
+
+    def prototype_dispatch(self):
+        ref = 'refs/heads/feat/bootstrap'
+        self.env.update(GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_REF=ref, GITHUB_SHA=SOURCE,
+                        GITHUB_WORKFLOW_REF='lorconksu/veyport/.github/workflows/staging.yml@' + ref,
+                        SONAR_PULL_REQUEST_REQUIRED='true')
+        self.event.write_text(json.dumps({'repository': self.event_value['repository'], 'inputs': {'prototype': 'true'}}))
+        return 'https://api.github.com/repos/lorconksu/veyport/pulls'
+
+    def test_prototype_dispatch_runs_pinned_legacy_preparation_for_the_exact_open_pr(self):
+        pulls = self.prototype_dispatch()
+        pr = self.event_value['pull_request']
+        responses = {
+            pulls + '?state=open&base=main&per_page=100&head=lorconksu%3Afeat%2Fbootstrap&page=1': [pr],
+            pulls + '/115': pr,
+        }
+        result = self.run_prepare(github_responses=responses)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.output.read_text(), 'gate_args=-Dsonar.pullrequest.key=115 -Dsonar.pullrequest.branch=feat/bootstrap -Dsonar.pullrequest.base=main\n')
+        self.assertEqual((self.source / 'sonar-project.properties').read_bytes(), self.profile)
+        self.assertFalse(self.canary.exists())
+
+    def test_prototype_dispatch_refuses_a_pr_that_moves_after_discovery(self):
+        pulls = self.prototype_dispatch()
+        pr = self.event_value['pull_request']
+        responses = {
+            pulls + '?state=open&base=main&per_page=100&head=lorconksu%3Afeat%2Fbootstrap&page=1': [pr],
+            pulls + '/115': {**pr, 'head': {**pr['head'], 'sha': 'b' * 40}},
+        }
+        result = self.run_prepare(github_responses=responses)
+        self.reject(result, 'Sonar PR is closed, merged or belongs to another source/base')
 
     def test_wrong_control_head_or_worktree_helper_is_rejected_before_loading(self):
         self.reject(self.run_prepare(control_sha='b' * 40), 'Protected legacy Sonar preparation refused')
@@ -199,7 +234,7 @@ exec(compile(_native_script, '<legacy-native>', 'exec'))
 
     def test_native_preparation_and_scanner_are_pinned_with_no_candidate_command(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
-        job = workflow.split('  sonarcloud:\n', 1)[1].split('  secret-scan:\n', 1)[0]
+        job = workflow.split('  sonarcloud-legacy:\n', 1)[1].split('  sonarcloud:\n', 1)[0]
         self.assertNotIn('run: python3 scripts/release/sonar_context.py', job)
         self.assertIn('ref: ' + PIN, job)
         self.assertEqual(job.count('persist-credentials: false'), 2)

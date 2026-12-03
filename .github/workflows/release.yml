@@ -6,47 +6,158 @@ on:
       - 'v*'
   workflow_dispatch:
 
-permissions:
-  contents: write
-  actions: write
+permissions: {}
 
 jobs:
   identity:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
     outputs:
       version: ${{ steps.identity.outputs.version }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Require exact stable release tag
         id: identity
+        working-directory: ${{ runner.temp }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SONAR_CREDENTIAL_MODE: ${{ vars.SONAR_CREDENTIAL_MODE }}
+          SONAR_BRIDGE_TOOLING_REVISION: ${{ vars.SONAR_BRIDGE_TOOLING_REVISION }}
+          AGE_RECIPIENT: ${{ vars.SSDF_AGE_RECIPIENT }}
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
-          python3 scripts/release/metadata.py --version "$version" --tag "$GITHUB_REF_NAME" --revision "$GITHUB_SHA" --ref "$GITHUB_REF"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          python3 -I -S - <<'PY'
+          import base64, hashlib, json, os, re, urllib.parse, urllib.request
+          from pathlib import Path
+
+          repository = 'lorconksu/veyport'
+          release = '.github/workflows/release.yml'
+          workflows = (release, '.github/workflows/ci.yml', '.github/workflows/delivery.yml')
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  return None
+
+          def unique(pairs):
+              value = {}
+              for key, item in pairs:
+                  if key in value:
+                      raise ValueError('Duplicate GitHub metadata field')
+                  value[key] = item
+              return value
+
+          def object_json(raw):
+              value = json.loads(raw, object_pairs_hook=unique)
+              if not isinstance(value, dict):
+                  raise ValueError('GitHub metadata object required')
+              return value
+
+          def get(path, limit=2 << 20):
+              request = urllib.request.Request(f'https://api.github.com/repos/{repository}/{path}',
+                  headers={'Authorization': 'Bearer ' + os.environ['GITHUB_TOKEN'],
+                           'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2026-03-10'})
+              with urllib.request.build_opener(NoRedirect()).open(request, timeout=20) as response:
+                  raw = response.read(limit + 1)
+              if len(raw) > limit:
+                  raise ValueError('GitHub metadata exceeds bound')
+              return object_json(raw)
+
+          def file_bytes(path, revision):
+              value = get(f'contents/{path}?ref={revision}')
+              size = value.get('size')
+              if (value.get('type') != 'file' or value.get('path') != path or value.get('encoding') != 'base64'
+                      or type(size) is not int or not 0 < size <= 1 << 20):
+                  raise ValueError('Reviewed file metadata required')
+              raw = base64.b64decode(value['content'].replace('\n', ''), validate=True)
+              if len(raw) != size:
+                  raise ValueError('Reviewed file bytes differ')
+              return raw
+
+          def require_main(revision):
+              comparison = get(f'compare/{revision}...main?per_page=1', limit=16 << 20)
+              if (comparison.get('status') not in ('ahead', 'identical')
+                      or comparison.get('merge_base_commit', {}).get('sha') != revision):
+                  raise ValueError('Revision is outside main history')
+
+          def require_tag(ref, revision):
+              if get('commits/' + urllib.parse.quote(ref, safe='')).get('sha') != revision:
+                  raise ValueError('Stable tag no longer resolves to the exact source')
+
+          try:
+              env = os.environ
+              tag, ref, revision = env['GITHUB_REF_NAME'], env['GITHUB_REF'], env['GITHUB_SHA']
+              pin = env['SONAR_BRIDGE_TOOLING_REVISION']
+              if (env['RUNNER_ENVIRONMENT'] != 'github-hosted' or env['GITHUB_REPOSITORY'] != repository
+                      or env['GITHUB_REPOSITORY_ID'] != '1188082218'
+                      or env['GITHUB_EVENT_NAME'] not in ('push', 'workflow_dispatch') or env['GITHUB_REF_TYPE'] != 'tag'
+                      or len(tag) > 240 or not re.fullmatch(r'v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)', tag)
+                      or ref != 'refs/tags/' + tag or env['GITHUB_WORKFLOW_REF'] != f'{repository}/{release}@{ref}'
+                      or env['GITHUB_WORKFLOW_SHA'] != revision
+                      or not all(re.fullmatch(r'[0-9a-f]{40}', sha) for sha in (revision, pin))
+                      or env['SONAR_CREDENTIAL_MODE'] != 'stable-release-bridge'
+                      or not re.fullmatch(r'age1[0-9a-z]{58}', env['AGE_RECIPIENT'])):
+                  raise ValueError('Exact stable release and configuration required')
+
+              require_tag(ref, revision)
+              require_main(revision)
+              if pin != revision:
+                  require_main(pin)
+              registry = object_json(file_bytes('scripts/release/sonar-approved-workflows.json', pin))
+              approved = registry.get('workflow_sha256')
+              if (registry.get('schema') != 2 or registry.get('authority') != 'approved-workflow-and-producer-source-bytes/v2'
+                      or not isinstance(approved, dict)):
+                  raise ValueError('Reviewed workflow approval required')
+              for path in workflows:
+                  if hashlib.sha256(file_bytes(path, revision)).hexdigest() != approved.get(path):
+                      raise ValueError('Stable release workflow differs from reviewed bytes')
+              require_tag(ref, revision)
+              with Path(env['GITHUB_OUTPUT']).open('a') as output:
+                  output.write('version=' + tag[1:] + '\n')
+          except (AttributeError, KeyError, OSError, TypeError, ValueError):
+              raise SystemExit('Stable release identity or reviewed bridge configuration rejected.') from None
+          PY
 
   required-ci:
     # Ceiling for reusable CI. Only its checkout-free signer requests signing scopes.
     permissions:
-      contents: write
-      actions: write
+      contents: read
+      actions: read
       id-token: write
       attestations: write
     needs: identity
     uses: ./.github/workflows/ci.yml
-    secrets:
-      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-      GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+    with:
+      stable_sonar_required: true
+
+  verify-sonar:
+    needs: [identity, required-ci]
+    if: ${{ !cancelled() && needs.identity.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Require verified stable Sonar quality gate
+        env:
+          CI_RESULT: ${{ needs.required-ci.result }}
+          SONAR_BINDING: ${{ needs.required-ci.outputs.stable_sonar_binding }}
+        run: |
+          set -euo pipefail
+          if [[ "$CI_RESULT" != success || "$SONAR_BINDING" != "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$GITHUB_SHA" ]]; then
+            echo 'Release requires successful CI and a verified stable Sonar quality gate for this run, attempt and revision.' >&2
+            exit 1
+          fi
 
   delivery:
-    needs: [identity, required-ci]
+    needs: [identity, required-ci, verify-sonar]
+    permissions:
+      contents: write
     uses: ./.github/workflows/delivery.yml
     with:
       version: ${{ needs.identity.outputs.version }}
       tag: ${{ github.ref_name }}
       prototype: false
+      stable_sonar_binding: ${{ needs.required-ci.outputs.stable_sonar_binding }}
     secrets:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
       DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

@@ -27,9 +27,18 @@ import zipfile
 
 REPOSITORY = 'lorconksu/veyport'
 WORKFLOW = '.github/workflows/sonar-bridge.yml'
-SOURCE_WORKFLOWS = {'.github/workflows/ci.yml', '.github/workflows/release.yml', '.github/workflows/staging.yml'}
+RELEASE_WORKFLOW = '.github/workflows/release.yml'
+CI_WORKFLOW = '.github/workflows/ci.yml'
+DELIVERY_WORKFLOW = '.github/workflows/delivery.yml'
+SOURCE_WORKFLOWS = {CI_WORKFLOW, RELEASE_WORKFLOW, '.github/workflows/staging.yml'}
+APPROVED_WORKFLOW_FILES = SOURCE_WORKFLOWS | {DELIVERY_WORKFLOW}
+STABLE_MODE = 'stable-release-bridge'
+STABLE_TAG = re.compile(r'v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)')
 PROFILE = 'e707b1213f1b2c0b1fd0375b175a0f625338d6dd448a9b84a03d817ff9811b5e'
-TRUSTED_FILES = (WORKFLOW, 'scripts/release/sonar-approved-workflows.json') + tuple(
+STABLE_PROFILE = 'scripts/release/sonar-stable-release.properties'
+APPROVALS = 'scripts/release/sonar-approved-workflows.json'
+LEGACY_APPROVALS = 'scripts/release/sonar-approved-legacy-workflows.json'
+TRUSTED_FILES = (WORKFLOW, STABLE_PROFILE, APPROVALS, LEGACY_APPROVALS) + tuple(
     'scripts/release/' + name for name in ('sonar_bridge.py', 'sonar_control.py', 'sonar_job_evidence.py',
     'source_sast.py', 'sonar_context.py', 'risk_acceptance.py', 'scan_contract.py', 'metadata.py',
     'ci_evidence.py', 'ci_evidence_crypto.py'))
@@ -74,19 +83,18 @@ def positive(value):
 
 
 def mode(value):
-    require(value == 'bridge', 'Trusted-main Sonar bridge must be explicitly configured')
-    return 'bridge'
+    require(value in ('bridge', STABLE_MODE), 'Trusted-main Sonar bridge must be explicitly configured')
+    return value
 
 
 # Official verifier pin: release archive and the sole executable extracted from it.
 VERIFIER_VERSION = '2.103.3'
 VERIFIER_ARCHIVE_SHA256 = '4c806978ffce1cec70853302a56d70ac6da4f19bae7adca4e1a8ab00633dd91d'
 VERIFIER_BINARY_SHA256 = 'b768184570b12536be4ac1528893f6340d1c6a7b40b56ad45bca9cd0e87ad34d'
-APPROVALS = 'scripts/release/sonar-approved-workflows.json'
 # Direct committed orchestration only; candidate test/config/runtime semantics
 # remain untrusted. This is not an executable dependency graph or execution proof.
-PRODUCER_CONTROLS = ('scripts/release/capture_step.py', 'scripts/release/server_test_shards.py',
-                     'hub/internal/integration/main_test.go')
+STABLE_PRODUCER_CONTROLS = ('scripts/release/server_test_shards.py', 'hub/internal/integration/main_test.go')
+PRODUCER_CONTROLS = ('scripts/release/capture_step.py', *STABLE_PRODUCER_CONTROLS)
 REPOSITORY_ID = '1188082218'
 UPLOAD_STEPS = {'unit': 'Upload complete coverage for Sonar', 'integration': 'Upload integration coverage'}
 
@@ -177,11 +185,15 @@ def official_coverage_verification(raw, record, token, deadline=None):
 def approved_control_registry(api, tooling=None):
     tooling = tooling if tooling is not None else os.environ.get('SONAR_BRIDGE_TOOLING_REVISION', '')
     require(exact_sha(tooling))
-    value = strict_json(control_file(api, APPROVALS, tooling))
+    stable = mode(os.environ.get('SONAR_CREDENTIAL_MODE', 'bridge')) == STABLE_MODE
+    registry = APPROVALS if stable else LEGACY_APPROVALS
+    workflows = APPROVED_WORKFLOW_FILES if stable else SOURCE_WORKFLOWS
+    controls = STABLE_PRODUCER_CONTROLS if stable else PRODUCER_CONTROLS
+    value = strict_json(control_file(api, registry, tooling))
     require(isinstance(value, dict) and set(value) == {'schema', 'workflow_sha256', 'producer_sha256', 'authority'}
             and value['schema'] == 2 and value['authority'] == 'approved-workflow-and-producer-source-bytes/v2'
-            and isinstance(value['workflow_sha256'], dict) and set(value['workflow_sha256']) == SOURCE_WORKFLOWS
-            and isinstance(value['producer_sha256'], dict) and set(value['producer_sha256']) == set(PRODUCER_CONTROLS)
+            and isinstance(value['workflow_sha256'], dict) and set(value['workflow_sha256']) == workflows
+            and isinstance(value['producer_sha256'], dict) and set(value['producer_sha256']) == set(controls)
             and all(isinstance(v, str) and re.fullmatch(r'[0-9a-f]{64}', v)
                     for group in ('workflow_sha256', 'producer_sha256') for v in value[group].values()),
             'Reviewed workflow/producer source-byte approval is missing')
@@ -219,7 +231,7 @@ def producer_controls(api, run, tooling=None):
                 and path not in entries, 'Invalid or duplicate producer tree path')
         entries[path] = entry
     admitted = {}
-    for path in PRODUCER_CONTROLS:
+    for path, expected_digest in registry['producer_sha256'].items():
         components = path.split('/')
         for index in range(1, len(components)):
             parent = entries.get('/'.join(components[:index]), {})
@@ -236,8 +248,8 @@ def producer_controls(api, run, tooling=None):
                 'Producer source blob identity differs')
         raw = base64.b64decode(blob['content'].replace('\n', ''), validate=True)
         git_id = hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\x00' + raw, usedforsecurity=False).hexdigest()
-        require(len(raw) == entry['size'] and git_id == entry['sha']
-                and sha(raw) == registry['producer_sha256'][path], 'Committed producer control differs from reviewed source')
+        require(len(raw) == entry['size'] and git_id == entry['sha'] and sha(raw) == expected_digest,
+                'Committed producer control differs from reviewed source')
         admitted[path] = {'git_blob': entry['sha'], 'mode': entry['mode'], 'sha256': sha(raw)}
     return {'authority': 'reviewed-committed-orchestration-source-only/v1', 'revision': revision,
             'tree': tree_id, 'registry_sha256': sha(canonical(registry)), 'controls': admitted}
@@ -443,7 +455,23 @@ def pages(api, path, field):
     raise ValueError('Bridge API pagination bound exceeded')
 
 
-def run_source(api, run_id, attempt, revision=None):
+def stable_release_ref(run):
+    tag = run.get('head_branch')
+    require(run.get('path') == RELEASE_WORKFLOW and run.get('event') in ('push', 'workflow_dispatch')
+            and isinstance(tag, str) and len(tag) <= 240 and STABLE_TAG.fullmatch(tag),
+            'Stable bridge requires the exact Release workflow on a stable tag')
+    return 'refs/tags/' + tag
+
+
+def stable_release_revision(api, run):
+    ref = stable_release_ref(run)
+    revision = run['head_sha']
+    require(exact_sha(revision) and api.get('commits/' + urllib.parse.quote(ref, safe='')).get('sha') == revision,
+            'Stable tag no longer resolves to the exact source revision')
+    ancestor(api, revision, 'main')
+
+
+def run_source(api, run_id, attempt, revision=None, *, awaiting_stable_ci=False):
     require(positive(run_id) and positive(attempt))
     current = api.get(f'actions/runs/{run_id}')
     exact = api.get(f'actions/runs/{run_id}/attempts/{attempt}')
@@ -457,6 +485,24 @@ def run_source(api, run_id, attempt, revision=None):
     fields = ('id', 'run_attempt', 'head_sha', 'head_branch', 'path', 'event')
     require(all(current.get(k) == exact.get(k) for k in fields))
     require(revision is None or exact['head_sha'] == revision, 'Source revision differs')
+    if os.environ.get('SONAR_CREDENTIAL_MODE') == STABLE_MODE:
+        source_ref = stable_release_ref(exact)
+        signer_prefix = f'{REPOSITORY}/{CI_WORKFLOW}@'
+        signer_revision = exact['head_sha']
+        bound = []
+        for run in (current, exact):
+            refs = run.get('referenced_workflows', [])
+            require(isinstance(refs, list) and all(isinstance(v, dict) and isinstance(v.get('path'), str) for v in refs))
+            matches = [v for v in refs if v['path'].startswith(signer_prefix)]
+            require(len(matches) <= 1 and all(v['path'] == signer_prefix + signer_revision
+                    and v.get('sha') == signer_revision and v.get('ref') == source_ref for v in matches),
+                    'Reusable CI caller binding differs from exact stable tag')
+            bound.append(bool(matches))
+        if not all(bound):
+            require(awaiting_stable_ci and current['status'] == exact['status'] == 'in_progress',
+                    'Reusable CI caller binding missing')
+            return None
+        return exact
     path, event = exact['path'], exact['event']
     require((path.endswith('/ci.yml') and event in ('pull_request', 'push')) or
             (path.endswith('/release.yml') and event in ('push', 'workflow_dispatch')) or
@@ -513,8 +559,9 @@ def own_producer(api):
     require(exact_sha(control) and exact_sha(tooling)
             and os.environ.get('GITHUB_EVENT_NAME') == 'workflow_run' and os.environ.get('GITHUB_REPOSITORY') == REPOSITORY
             and os.environ.get('GITHUB_REF') == 'refs/heads/main'
-            and os.environ.get('GITHUB_WORKFLOW_REF') == REPOSITORY + '/' + WORKFLOW + '@refs/heads/main'
-            and mode(os.environ.get('SONAR_CREDENTIAL_MODE', '')) == 'bridge', 'Bridge requires reviewed main tooling pin and explicit bridge mode')
+            and os.environ.get('GITHUB_WORKFLOW_REF') == REPOSITORY + '/' + WORKFLOW + '@refs/heads/main',
+            'Bridge requires reviewed main tooling pin and explicit bridge mode')
+    mode(os.environ.get('SONAR_CREDENTIAL_MODE', ''))
     binding = producer(api, int(os.environ['GITHUB_RUN_ID']), int(os.environ['GITHUB_RUN_ATTEMPT']), tooling)
     require(binding['head_sha'] == control, 'Actual platform control revision differs')
     return binding
@@ -566,11 +613,8 @@ def context(api, run, sonar=None):
         require(api.get('commits/main').get('sha') == revision, 'Superseded main analysis refused')
         args = gate = '-Dsonar.branch.name=main'
     else:
-        if path == '.github/workflows/release.yml':
-            require(re.fullmatch(r'v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)', branch), 'Stable caller requires exact stable tag')
-            require(api.get('commits/' + urllib.parse.quote('refs/tags/' + branch, safe='')).get('sha') == revision)
-            comparison = api.get('compare/' + revision + '...main')
-            require(comparison.get('status') in ('ahead', 'identical') and comparison.get('merge_base_commit', {}).get('sha') == revision)
+        if path == RELEASE_WORKFLOW:
+            stable_release_revision(api, run)
             gate = '-Dsonar.branch.name=main'
         else:
             # Staging's supported reusable caller always requests a full exact
@@ -786,8 +830,19 @@ def intake(api, event, output, timeout=7200):
     triggered = event['workflow_run']
     rid, attempt = triggered['id'], triggered['run_attempt']
     require(exact_sha(triggered.get('head_sha')))
+    stable = os.environ.get('SONAR_CREDENTIAL_MODE') == STABLE_MODE
+    if stable:
+        stable_release_revision(api, triggered)
+        approved = approved_workflows(api)
+        for path in (RELEASE_WORKFLOW, CI_WORKFLOW, DELIVERY_WORKFLOW):
+            require(sha(control_file(api, path, triggered['head_sha'])) == approved[path],
+                    'Release workflow differs from reviewed control')
     while True:
-        run = run_source(api, rid, attempt, triggered['head_sha'])
+        run = run_source(api, rid, attempt, triggered['head_sha'], awaiting_stable_ci=stable)
+        if run is None:
+            # The in-progress event can arrive before GitHub records the called CI jobs.
+            time.sleep(remaining_timeout(deadline, 15))
+            continue
         require(all(run.get(k) == triggered.get(k) for k in ('id', 'run_attempt', 'head_sha', 'head_branch', 'path', 'event')))
         jobs = coverage_ready(api, run)
         if jobs:
@@ -895,9 +950,12 @@ def prepare(api, intake_path, workspace):
         require(all(not (Path(base) / name).is_symlink() for name in dirs + files))
         require(all(stat.S_ISREG((Path(base) / name).lstat().st_mode) for name in files))
         require('.gitmodules' not in files, 'Candidate submodules are not scanner inputs')
-    raw = regular(workspace / 'sonar-project.properties', 65536)
-    require(sha(raw) == PROFILE, 'Candidate Sonar profile differs from reviewed technical profile')
-    # The exact pinned bytes already fix all source/report paths and API hosts.
+    properties = 'sonar-project.properties'
+    stable = os.environ.get('SONAR_CREDENTIAL_MODE') == STABLE_MODE
+    profile = (control_file(api, STABLE_PROFILE, plan['producer']['tooling_revision']) if stable
+               else regular(workspace / properties, 65536))
+    require(sha(profile) == PROFILE, 'Sonar profile differs from reviewed technical profile')
+    # The exact pinned bytes fix all source/report paths and API hosts.
     total, reports = 0, {}
     for group, names in COVERAGE.items():
         root = Path(intake_path).parent / group
@@ -912,6 +970,8 @@ def prepare(api, intake_path, workspace):
             require(total <= MAX_TOTAL and b'\x00' not in raw)
             raw.decode('utf-8')
             reports[name] = signed
+    if stable:
+        reports[properties] = profile
     # Finish all transfer checks before writing any scanner report. Copy the
     # authenticated member buffers, without reopening mutable transfer paths.
     for name, raw in reports.items():
@@ -1103,16 +1163,17 @@ def main():
         return
     if args.command == 'mode':
         selected = mode(os.environ.get('SONAR_CREDENTIAL_MODE', ''))
-        if selected == 'bridge':
-            require(exact_sha(os.environ.get('SONAR_BRIDGE_TOOLING_REVISION')), 'Bridge main pin missing')
+        require(exact_sha(os.environ.get('SONAR_BRIDGE_TOOLING_REVISION')), 'Bridge main pin missing')
         outputs({'mode': selected})
         return
     api = API(deadline=time.monotonic() + args.timeout)
     if args.command == 'intake':
+        selected = mode(os.environ.get('SONAR_CREDENTIAL_MODE', ''))
         event = strict_json(regular(os.environ['GITHUB_EVENT_PATH'], MAX_JSON))
         plan = intake(api, event, args.output, args.timeout)
         remaining_timeout(api.deadline)
-        outputs({'revision': plan['source']['head_sha'], 'source_key': source_key(plan['source']), 'destination': destination(plan['context']), **plan['context']})
+        outputs({'revision': plan['source']['head_sha'], 'source_key': source_key(plan['source']),
+                 'destination': destination(plan['context']), 'credential_mode': selected, **plan['context']})
     elif args.command == 'prepare':
         plan = prepare(api, args.intake, args.workspace)
         remaining_timeout(api.deadline)
@@ -1122,7 +1183,7 @@ def main():
         remaining_timeout(api.deadline)
         write_record(args.output, value)
     else:
-        require(mode(os.environ.get('SONAR_CREDENTIAL_MODE', '')) == 'bridge')
+        mode(os.environ.get('SONAR_CREDENTIAL_MODE', ''))
         value = wait_result(api, int(os.environ['GITHUB_RUN_ID']), int(os.environ['GITHUB_RUN_ATTEMPT']), args.revision,
                             os.environ.get('SONAR_BRIDGE_TOOLING_REVISION', ''), args.timeout)
         expected = os.environ.get('EXPECTED_BRIDGE_TASK', '')

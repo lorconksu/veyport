@@ -18,16 +18,25 @@ concurrency:
 
 jobs:
   intake:
-    if: vars.SONAR_CREDENTIAL_MODE == 'bridge'
+    # Only the existing bridge mode admits CI and Staging Build.
+    if: >-
+      vars.SONAR_CREDENTIAL_MODE == 'bridge'
+      || (vars.SONAR_CREDENTIAL_MODE == 'stable-release-bridge'
+          && github.event.workflow_run.path == '.github/workflows/release.yml'
+          && (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
+          && startsWith(github.event.workflow_run.head_branch, 'v'))
     runs-on: ubuntu-latest
     timeout-minutes: 130
     outputs:
       revision: ${{ steps.intake.outputs.revision }}
       source_key: ${{ steps.intake.outputs.source_key }}
       destination: ${{ steps.intake.outputs.destination }}
+      credential_mode: ${{ steps.intake.outputs.credential_mode }}
     steps:
       - name: Record exact platform source attempt before intake
         id: lifecycle
+        env:
+          SONAR_CREDENTIAL_MODE: ${{ vars.SONAR_CREDENTIAL_MODE }}
         run: |
           set -euo pipefail
           python3 -I -S - <<'PYCODE'
@@ -54,7 +63,19 @@ jobs:
           require(len(raw) == info.st_size)
           event = json.loads(raw, object_pairs_hook=unique)
           require(event.get('action') == 'in_progress' and event.get('repository', {}).get('full_name') == 'lorconksu/veyport')
-          source = {key: event['workflow_run'][key] for key in ('id', 'run_attempt', 'head_sha')}
+          triggered = event['workflow_run']
+          selected_mode = os.environ.get('SONAR_CREDENTIAL_MODE')
+          supported_events = {'.github/workflows/ci.yml': ('pull_request', 'push'),
+                              '.github/workflows/release.yml': ('push', 'workflow_dispatch'),
+                              '.github/workflows/staging.yml': ('workflow_dispatch',)}
+          require(selected_mode in ('bridge', 'stable-release-bridge')
+                  and triggered.get('event') in supported_events.get(triggered.get('path'), ()))
+          if selected_mode == 'stable-release-bridge':
+              tag = triggered.get('head_branch')
+              require(triggered.get('path') == '.github/workflows/release.yml'
+                      and isinstance(tag, str) and len(tag) <= 240
+                      and re.fullmatch(r'v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)', tag))
+          source = {key: triggered[key] for key in ('id', 'run_attempt', 'head_sha')}
           producer = {'id': int(os.environ['GITHUB_RUN_ID']), 'run_attempt': int(os.environ['GITHUB_RUN_ATTEMPT']),
                       'head_sha': os.environ['GITHUB_SHA']}
           for value in (source, producer):
@@ -146,6 +167,10 @@ jobs:
 
   scan:
     needs: intake
+    if: >-
+      needs.intake.result == 'success'
+      && needs.intake.outputs.credential_mode == vars.SONAR_CREDENTIAL_MODE
+      && (vars.SONAR_CREDENTIAL_MODE == 'bridge' || vars.SONAR_CREDENTIAL_MODE == 'stable-release-bridge')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Configure this environment for main only before bridge activation. The

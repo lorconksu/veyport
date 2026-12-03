@@ -2,13 +2,13 @@
   "authority": "approved-workflow-and-producer-source-bytes/v2",
   "producer_sha256": {
     "hub/internal/integration/main_test.go": "cf866f0eaae63a595efc4bb3fbbbf6e4d8bf3b35f6dfe587241066261ca999d4",
-    "scripts/release/capture_step.py": "b86dfbabd1f7f7e8fc39a668fa7d2c825ce44a10f7d20d52d488d244e33a0882",
     "scripts/release/server_test_shards.py": "04b0ae01d7cc1f899e8fa2437733eba5bdbcaee563a0516ac2cd8e241271c7b6"
   },
   "schema": 2,
   "workflow_sha256": {
-    ".github/workflows/ci.yml": "486ecdac3ebf0e39f6d5100bc18ac5e124327db0026879e2f8f5ce85e8880822",
-    ".github/workflows/release.yml": "15caa86cfdaef78133baef43114ac231179373da2b95bb9da90769b50358bef8",
-    ".github/workflows/staging.yml": "8cbf66b2138c6aa00b5ab66779f8080dee9df4e5d06f375fdeb71dae1b92bbb9"
+    ".github/workflows/ci.yml": "e239f87fe816c57bcf1fca5a30b260b16da6ff617ec3161fe18933d3d9fcc3bb",
+    ".github/workflows/delivery.yml": "d1d7a80c184d079bdb530fa70fa4438d5b3b8d1548ebf53d3dd220bf9f702e69",
+    ".github/workflows/release.yml": "3e0d549e1d73afdd96c0aabc56eba30f5c0540c701c21b71a67a6975bfecd675",
+    ".github/workflows/staging.yml": "ff425327d2fc3d740b8a593cbe45e7ba1149a7b48848130ddbe2d3ade7504860"
   }
 }

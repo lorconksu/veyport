@@ -524,6 +524,38 @@ class SonarJobEvidenceTests(unittest.TestCase):
         self.assertEqual(result['inventory_quality_gate'], 'NONE')
         self.assertEqual(result['required_quality_gate_scope'], 'main-quality-gate')
 
+    def test_stable_candidate_with_exact_task_still_rejects_an_unqualified_main_gate(self):
+        context = self.candidate()
+        main_context = '-Dsonar.branch.name=main'
+        main_analysis = {**self.provider.analysis, 'key': 'main-analysis'}
+        stale = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=25)).isoformat()
+        cases = {
+            'missing': ([], 'OK'),
+            'different-revision': ([{**main_analysis, 'revision': 'b' * 40}], 'OK'),
+            'stale': ([{**main_analysis, 'date': stale}], 'OK'),
+            'failed': ([main_analysis], 'ERROR'),
+            'no-verdict': ([main_analysis], 'NONE'),
+        }
+        for name, (main_rows, main_status) in cases.items():
+            with self.subTest(case=name):
+                def hook(endpoint, params):
+                    if endpoint == 'project_branches/list':
+                        return {'branches': [self.provider.branch, {'name': 'main', 'isMain': True, 'type': 'LONG'}]}
+                    if endpoint == 'project_analyses/search' and params['branch'] == 'main':
+                        return {'analyses': main_rows}
+                    if endpoint == 'qualitygates/project_status':
+                        status = main_status if params.get('analysisId') == 'main-analysis' else 'OK'
+                        return {'projectStatus': {'status': status}}
+                self.provider.hook = hook
+                clock = Clock()
+                with patch.object(capture, 'runtime_gate_context', return_value=main_context):
+                    result = capture.collect(self.task_file, context, REVISION, self.root / name, self.provider,
+                                             timeout=4, clock=clock.now, pause=clock.pause, public_project=True,
+                                             gate_context=main_context)
+                self.assertEqual(result['status'], 'partial')
+                self.assertEqual(result['failure_stage'], 'required-quality-gate-before')
+                self.assertNotIn('required_quality_gate', result)
+
     def test_pending_ce_is_polled_bounded_and_failed_or_never_finishing_ce_blocks(self):
         polls = 0
         def hook(endpoint, _params):
