@@ -4065,7 +4065,6 @@ type ExecutionCapabilities struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	ProtocolVersion uint32                 `protobuf:"varint,1,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
 	StandardExec    bool                   `protobuf:"varint,2,opt,name=standard_exec,json=standardExec,proto3" json:"standard_exec,omitempty"`
-	ProtectedScript bool                   `protobuf:"varint,3,opt,name=protected_script,json=protectedScript,proto3" json:"protected_script,omitempty"`
 	BootId          string                 `protobuf:"bytes,4,opt,name=boot_id,json=bootId,proto3" json:"boot_id,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
@@ -4111,13 +4110,6 @@ func (x *ExecutionCapabilities) GetProtocolVersion() uint32 {
 func (x *ExecutionCapabilities) GetStandardExec() bool {
 	if x != nil {
 		return x.StandardExec
-	}
-	return false
-}
-
-func (x *ExecutionCapabilities) GetProtectedScript() bool {
-	if x != nil {
-		return x.ProtectedScript
 	}
 	return false
 }
@@ -4397,7 +4389,7 @@ type ExecutionPrepare struct {
 	Command     string                 `protobuf:"bytes,4,opt,name=command,proto3" json:"command,omitempty"`
 	Cwd         string                 `protobuf:"bytes,5,opt,name=cwd,proto3" json:"cwd,omitempty"`
 	Limits      *ExecutionLimits       `protobuf:"bytes,6,opt,name=limits,proto3" json:"limits,omitempty"`
-	// Reserved for enhanced admission; unsupported until capability is advertised.
+	// Decode legacy requests explicitly so the agent can refuse a downgrade.
 	Enhanced      bool   `protobuf:"varint,7,opt,name=enhanced,proto3" json:"enhanced,omitempty"`
 	ScriptSha256  []byte `protobuf:"bytes,8,opt,name=script_sha256,json=scriptSha256,proto3" json:"script_sha256,omitempty"`
 	ScriptLength  uint64 `protobuf:"varint,9,opt,name=script_length,json=scriptLength,proto3" json:"script_length,omitempty"`
@@ -4992,8 +4984,6 @@ type ExecutionHubMessage struct {
 	//	*ExecutionHubMessage_Start
 	//	*ExecutionHubMessage_Input
 	//	*ExecutionHubMessage_InputEof
-	//	*ExecutionHubMessage_ScriptChunk
-	//	*ExecutionHubMessage_ScriptEof
 	//	*ExecutionHubMessage_Cancel
 	Payload       isExecutionHubMessage_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
@@ -5073,24 +5063,6 @@ func (x *ExecutionHubMessage) GetInputEof() *ExecutionInputEOF {
 	return nil
 }
 
-func (x *ExecutionHubMessage) GetScriptChunk() *ExecutionScriptChunk {
-	if x != nil {
-		if x, ok := x.Payload.(*ExecutionHubMessage_ScriptChunk); ok {
-			return x.ScriptChunk
-		}
-	}
-	return nil
-}
-
-func (x *ExecutionHubMessage) GetScriptEof() *ExecutionScriptEOF {
-	if x != nil {
-		if x, ok := x.Payload.(*ExecutionHubMessage_ScriptEof); ok {
-			return x.ScriptEof
-		}
-	}
-	return nil
-}
-
 func (x *ExecutionHubMessage) GetCancel() *ExecutionCancel {
 	if x != nil {
 		if x, ok := x.Payload.(*ExecutionHubMessage_Cancel); ok {
@@ -5120,14 +5092,6 @@ type ExecutionHubMessage_InputEof struct {
 	InputEof *ExecutionInputEOF `protobuf:"bytes,4,opt,name=input_eof,json=inputEof,proto3,oneof"`
 }
 
-type ExecutionHubMessage_ScriptChunk struct {
-	ScriptChunk *ExecutionScriptChunk `protobuf:"bytes,5,opt,name=script_chunk,json=scriptChunk,proto3,oneof"`
-}
-
-type ExecutionHubMessage_ScriptEof struct {
-	ScriptEof *ExecutionScriptEOF `protobuf:"bytes,6,opt,name=script_eof,json=scriptEof,proto3,oneof"`
-}
-
 type ExecutionHubMessage_Cancel struct {
 	Cancel *ExecutionCancel `protobuf:"bytes,7,opt,name=cancel,proto3,oneof"`
 }
@@ -5139,10 +5103,6 @@ func (*ExecutionHubMessage_Start) isExecutionHubMessage_Payload() {}
 func (*ExecutionHubMessage_Input) isExecutionHubMessage_Payload() {}
 
 func (*ExecutionHubMessage_InputEof) isExecutionHubMessage_Payload() {}
-
-func (*ExecutionHubMessage_ScriptChunk) isExecutionHubMessage_Payload() {}
-
-func (*ExecutionHubMessage_ScriptEof) isExecutionHubMessage_Payload() {}
 
 func (*ExecutionHubMessage_Cancel) isExecutionHubMessage_Payload() {}
 
@@ -5191,17 +5151,15 @@ func (x *ExecutionAttached) GetBinding() *ExecutionBinding {
 }
 
 type ExecutionStart struct {
-	state            protoimpl.MessageState `protogen:"open.v1"`
-	Binding          *ExecutionBinding      `protobuf:"bytes,1,opt,name=binding,proto3" json:"binding,omitempty"`
-	CommandSha256    []byte                 `protobuf:"bytes,2,opt,name=command_sha256,json=commandSha256,proto3" json:"command_sha256,omitempty"`
-	IdentitySha256   []byte                 `protobuf:"bytes,3,opt,name=identity_sha256,json=identitySha256,proto3" json:"identity_sha256,omitempty"`
-	Limits           *ExecutionLimits       `protobuf:"bytes,4,opt,name=limits,proto3" json:"limits,omitempty"`
-	PolicyVersion    string                 `protobuf:"bytes,5,opt,name=policy_version,json=policyVersion,proto3" json:"policy_version,omitempty"`
-	AdmissionReceipt []byte                 `protobuf:"bytes,6,opt,name=admission_receipt,json=admissionReceipt,proto3" json:"admission_receipt,omitempty"`
-	// Enhanced-only expiry copied from hub-verified receipt claims. The agent
-	// trusts its enrolled mTLS hub and checks this authority immediately before
-	// spawn; it does not independently verify the archive signature.
-	AdmissionExpiresUnixMilli int64 `protobuf:"varint,7,opt,name=admission_expires_unix_milli,json=admissionExpiresUnixMilli,proto3" json:"admission_expires_unix_milli,omitempty"`
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Binding        *ExecutionBinding      `protobuf:"bytes,1,opt,name=binding,proto3" json:"binding,omitempty"`
+	CommandSha256  []byte                 `protobuf:"bytes,2,opt,name=command_sha256,json=commandSha256,proto3" json:"command_sha256,omitempty"`
+	IdentitySha256 []byte                 `protobuf:"bytes,3,opt,name=identity_sha256,json=identitySha256,proto3" json:"identity_sha256,omitempty"`
+	Limits         *ExecutionLimits       `protobuf:"bytes,4,opt,name=limits,proto3" json:"limits,omitempty"`
+	PolicyVersion  string                 `protobuf:"bytes,5,opt,name=policy_version,json=policyVersion,proto3" json:"policy_version,omitempty"`
+	// Retained only to reject legacy admissions before starting a process.
+	AdmissionReceipt          []byte `protobuf:"bytes,6,opt,name=admission_receipt,json=admissionReceipt,proto3" json:"admission_receipt,omitempty"`
+	AdmissionExpiresUnixMilli int64  `protobuf:"varint,7,opt,name=admission_expires_unix_milli,json=admissionExpiresUnixMilli,proto3" json:"admission_expires_unix_milli,omitempty"`
 	unknownFields             protoimpl.UnknownFields
 	sizeCache                 protoimpl.SizeCache
 }
@@ -5538,110 +5496,6 @@ func (x *ExecutionOutputEOF) GetSequence() uint64 {
 	return 0
 }
 
-type ExecutionScriptChunk struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Offset        uint64                 `protobuf:"varint,1,opt,name=offset,proto3" json:"offset,omitempty"`
-	Data          []byte                 `protobuf:"bytes,2,opt,name=data,proto3" json:"data,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ExecutionScriptChunk) Reset() {
-	*x = ExecutionScriptChunk{}
-	mi := &file_proto_veyport_v1_agent_proto_msgTypes[69]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ExecutionScriptChunk) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ExecutionScriptChunk) ProtoMessage() {}
-
-func (x *ExecutionScriptChunk) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_veyport_v1_agent_proto_msgTypes[69]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ExecutionScriptChunk.ProtoReflect.Descriptor instead.
-func (*ExecutionScriptChunk) Descriptor() ([]byte, []int) {
-	return file_proto_veyport_v1_agent_proto_rawDescGZIP(), []int{69}
-}
-
-func (x *ExecutionScriptChunk) GetOffset() uint64 {
-	if x != nil {
-		return x.Offset
-	}
-	return 0
-}
-
-func (x *ExecutionScriptChunk) GetData() []byte {
-	if x != nil {
-		return x.Data
-	}
-	return nil
-}
-
-type ExecutionScriptEOF struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Length        uint64                 `protobuf:"varint,1,opt,name=length,proto3" json:"length,omitempty"`
-	Sha256        []byte                 `protobuf:"bytes,2,opt,name=sha256,proto3" json:"sha256,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ExecutionScriptEOF) Reset() {
-	*x = ExecutionScriptEOF{}
-	mi := &file_proto_veyport_v1_agent_proto_msgTypes[70]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ExecutionScriptEOF) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ExecutionScriptEOF) ProtoMessage() {}
-
-func (x *ExecutionScriptEOF) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_veyport_v1_agent_proto_msgTypes[70]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ExecutionScriptEOF.ProtoReflect.Descriptor instead.
-func (*ExecutionScriptEOF) Descriptor() ([]byte, []int) {
-	return file_proto_veyport_v1_agent_proto_rawDescGZIP(), []int{70}
-}
-
-func (x *ExecutionScriptEOF) GetLength() uint64 {
-	if x != nil {
-		return x.Length
-	}
-	return 0
-}
-
-func (x *ExecutionScriptEOF) GetSha256() []byte {
-	if x != nil {
-		return x.Sha256
-	}
-	return nil
-}
-
 type ExecutionResult struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	Binding        *ExecutionBinding      `protobuf:"bytes,1,opt,name=binding,proto3" json:"binding,omitempty"`
@@ -5657,7 +5511,7 @@ type ExecutionResult struct {
 
 func (x *ExecutionResult) Reset() {
 	*x = ExecutionResult{}
-	mi := &file_proto_veyport_v1_agent_proto_msgTypes[71]
+	mi := &file_proto_veyport_v1_agent_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5669,7 +5523,7 @@ func (x *ExecutionResult) String() string {
 func (*ExecutionResult) ProtoMessage() {}
 
 func (x *ExecutionResult) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_veyport_v1_agent_proto_msgTypes[71]
+	mi := &file_proto_veyport_v1_agent_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5682,7 +5536,7 @@ func (x *ExecutionResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExecutionResult.ProtoReflect.Descriptor instead.
 func (*ExecutionResult) Descriptor() ([]byte, []int) {
-	return file_proto_veyport_v1_agent_proto_rawDescGZIP(), []int{71}
+	return file_proto_veyport_v1_agent_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *ExecutionResult) GetBinding() *ExecutionBinding {
@@ -5756,7 +5610,7 @@ type UpdateCapabilities struct {
 
 func (x *UpdateCapabilities) Reset() {
 	*x = UpdateCapabilities{}
-	mi := &file_proto_veyport_v1_agent_proto_msgTypes[72]
+	mi := &file_proto_veyport_v1_agent_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5768,7 +5622,7 @@ func (x *UpdateCapabilities) String() string {
 func (*UpdateCapabilities) ProtoMessage() {}
 
 func (x *UpdateCapabilities) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_veyport_v1_agent_proto_msgTypes[72]
+	mi := &file_proto_veyport_v1_agent_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5781,7 +5635,7 @@ func (x *UpdateCapabilities) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateCapabilities.ProtoReflect.Descriptor instead.
 func (*UpdateCapabilities) Descriptor() ([]byte, []int) {
-	return file_proto_veyport_v1_agent_proto_rawDescGZIP(), []int{72}
+	return file_proto_veyport_v1_agent_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *UpdateCapabilities) GetProtocolVersion() uint32 {
@@ -5875,7 +5729,7 @@ type AgentUpdateRequest struct {
 
 func (x *AgentUpdateRequest) Reset() {
 	*x = AgentUpdateRequest{}
-	mi := &file_proto_veyport_v1_agent_proto_msgTypes[73]
+	mi := &file_proto_veyport_v1_agent_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5887,7 +5741,7 @@ func (x *AgentUpdateRequest) String() string {
 func (*AgentUpdateRequest) ProtoMessage() {}
 
 func (x *AgentUpdateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_veyport_v1_agent_proto_msgTypes[73]
+	mi := &file_proto_veyport_v1_agent_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5900,7 +5754,7 @@ func (x *AgentUpdateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentUpdateRequest.ProtoReflect.Descriptor instead.
 func (*AgentUpdateRequest) Descriptor() ([]byte, []int) {
-	return file_proto_veyport_v1_agent_proto_rawDescGZIP(), []int{73}
+	return file_proto_veyport_v1_agent_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *AgentUpdateRequest) GetOperationId() string {
@@ -5960,7 +5814,7 @@ type AgentUpdateStatus struct {
 
 func (x *AgentUpdateStatus) Reset() {
 	*x = AgentUpdateStatus{}
-	mi := &file_proto_veyport_v1_agent_proto_msgTypes[74]
+	mi := &file_proto_veyport_v1_agent_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5972,7 +5826,7 @@ func (x *AgentUpdateStatus) String() string {
 func (*AgentUpdateStatus) ProtoMessage() {}
 
 func (x *AgentUpdateStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_veyport_v1_agent_proto_msgTypes[74]
+	mi := &file_proto_veyport_v1_agent_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5985,7 +5839,7 @@ func (x *AgentUpdateStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentUpdateStatus.ProtoReflect.Descriptor instead.
 func (*AgentUpdateStatus) Descriptor() ([]byte, []int) {
-	return file_proto_veyport_v1_agent_proto_rawDescGZIP(), []int{74}
+	return file_proto_veyport_v1_agent_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *AgentUpdateStatus) GetOperationId() string {
@@ -6047,7 +5901,7 @@ type UpdateConfirmation struct {
 
 func (x *UpdateConfirmation) Reset() {
 	*x = UpdateConfirmation{}
-	mi := &file_proto_veyport_v1_agent_proto_msgTypes[75]
+	mi := &file_proto_veyport_v1_agent_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6059,7 +5913,7 @@ func (x *UpdateConfirmation) String() string {
 func (*UpdateConfirmation) ProtoMessage() {}
 
 func (x *UpdateConfirmation) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_veyport_v1_agent_proto_msgTypes[75]
+	mi := &file_proto_veyport_v1_agent_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6072,7 +5926,7 @@ func (x *UpdateConfirmation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateConfirmation.ProtoReflect.Descriptor instead.
 func (*UpdateConfirmation) Descriptor() ([]byte, []int) {
-	return file_proto_veyport_v1_agent_proto_rawDescGZIP(), []int{75}
+	return file_proto_veyport_v1_agent_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *UpdateConfirmation) GetOperationId() string {
@@ -6098,7 +5952,7 @@ type UpdateArtifactRequest struct {
 
 func (x *UpdateArtifactRequest) Reset() {
 	*x = UpdateArtifactRequest{}
-	mi := &file_proto_veyport_v1_agent_proto_msgTypes[76]
+	mi := &file_proto_veyport_v1_agent_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6110,7 +5964,7 @@ func (x *UpdateArtifactRequest) String() string {
 func (*UpdateArtifactRequest) ProtoMessage() {}
 
 func (x *UpdateArtifactRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_veyport_v1_agent_proto_msgTypes[76]
+	mi := &file_proto_veyport_v1_agent_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6123,7 +5977,7 @@ func (x *UpdateArtifactRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateArtifactRequest.ProtoReflect.Descriptor instead.
 func (*UpdateArtifactRequest) Descriptor() ([]byte, []int) {
-	return file_proto_veyport_v1_agent_proto_rawDescGZIP(), []int{76}
+	return file_proto_veyport_v1_agent_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *UpdateArtifactRequest) GetOperationId() string {
@@ -6143,7 +5997,7 @@ type UpdateArtifactChunk struct {
 
 func (x *UpdateArtifactChunk) Reset() {
 	*x = UpdateArtifactChunk{}
-	mi := &file_proto_veyport_v1_agent_proto_msgTypes[77]
+	mi := &file_proto_veyport_v1_agent_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6155,7 +6009,7 @@ func (x *UpdateArtifactChunk) String() string {
 func (*UpdateArtifactChunk) ProtoMessage() {}
 
 func (x *UpdateArtifactChunk) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_veyport_v1_agent_proto_msgTypes[77]
+	mi := &file_proto_veyport_v1_agent_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6168,7 +6022,7 @@ func (x *UpdateArtifactChunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateArtifactChunk.ProtoReflect.Descriptor instead.
 func (*UpdateArtifactChunk) Descriptor() ([]byte, []int) {
-	return file_proto_veyport_v1_agent_proto_rawDescGZIP(), []int{77}
+	return file_proto_veyport_v1_agent_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *UpdateArtifactChunk) GetOffset() int64 {
@@ -6195,7 +6049,7 @@ type UpdateAuthorization struct {
 
 func (x *UpdateAuthorization) Reset() {
 	*x = UpdateAuthorization{}
-	mi := &file_proto_veyport_v1_agent_proto_msgTypes[78]
+	mi := &file_proto_veyport_v1_agent_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6207,7 +6061,7 @@ func (x *UpdateAuthorization) String() string {
 func (*UpdateAuthorization) ProtoMessage() {}
 
 func (x *UpdateAuthorization) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_veyport_v1_agent_proto_msgTypes[78]
+	mi := &file_proto_veyport_v1_agent_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6220,7 +6074,7 @@ func (x *UpdateAuthorization) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateAuthorization.ProtoReflect.Descriptor instead.
 func (*UpdateAuthorization) Descriptor() ([]byte, []int) {
-	return file_proto_veyport_v1_agent_proto_rawDescGZIP(), []int{78}
+	return file_proto_veyport_v1_agent_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *UpdateAuthorization) GetOperationId() string {
@@ -6250,7 +6104,7 @@ type UpdateBootstrapRequest struct {
 
 func (x *UpdateBootstrapRequest) Reset() {
 	*x = UpdateBootstrapRequest{}
-	mi := &file_proto_veyport_v1_agent_proto_msgTypes[79]
+	mi := &file_proto_veyport_v1_agent_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6262,7 +6116,7 @@ func (x *UpdateBootstrapRequest) String() string {
 func (*UpdateBootstrapRequest) ProtoMessage() {}
 
 func (x *UpdateBootstrapRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_veyport_v1_agent_proto_msgTypes[79]
+	mi := &file_proto_veyport_v1_agent_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6275,7 +6129,7 @@ func (x *UpdateBootstrapRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateBootstrapRequest.ProtoReflect.Descriptor instead.
 func (*UpdateBootstrapRequest) Descriptor() ([]byte, []int) {
-	return file_proto_veyport_v1_agent_proto_rawDescGZIP(), []int{79}
+	return file_proto_veyport_v1_agent_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *UpdateBootstrapRequest) GetTicket() string {
@@ -6593,12 +6447,11 @@ const file_proto_veyport_v1_agent_proto_rawDesc = "" +
 	"\rReEnrollProof\x12\x1c\n" +
 	"\tsignature\x18\x01 \x01(\fR\tsignature\"(\n" +
 	"\x0eReEnrollDenied\x12\x16\n" +
-	"\x06reason\x18\x01 \x01(\tR\x06reason\"\xab\x01\n" +
+	"\x06reason\x18\x01 \x01(\tR\x06reason\"\x98\x01\n" +
 	"\x15ExecutionCapabilities\x12)\n" +
 	"\x10protocol_version\x18\x01 \x01(\rR\x0fprotocolVersion\x12#\n" +
-	"\rstandard_exec\x18\x02 \x01(\bR\fstandardExec\x12)\n" +
-	"\x10protected_script\x18\x03 \x01(\bR\x0fprotectedScript\x12\x17\n" +
-	"\aboot_id\x18\x04 \x01(\tR\x06bootId\"\xf4\x01\n" +
+	"\rstandard_exec\x18\x02 \x01(\bR\fstandardExec\x12\x17\n" +
+	"\aboot_id\x18\x04 \x01(\tR\x06bootIdJ\x04\b\x03\x10\x04R\x10protected_script\"\xf4\x01\n" +
 	"\x0fExecutionLimits\x12&\n" +
 	"\x0fmax_frame_bytes\x18\x01 \x01(\rR\rmaxFrameBytes\x12(\n" +
 	"\x10max_buffer_bytes\x18\x02 \x01(\rR\x0emaxBufferBytes\x12'\n" +
@@ -6662,17 +6515,15 @@ const file_proto_veyport_v1_agent_proto_rawDesc = "" +
 	"output_eof\x18\x06 \x01(\v2\x1e.veyport.v1.ExecutionOutputEOFH\x00R\toutputEof\x125\n" +
 	"\x06result\x18\a \x01(\v2\x1b.veyport.v1.ExecutionResultH\x00R\x06result\x125\n" +
 	"\x06status\x18\b \x01(\v2\x1b.veyport.v1.ExecutionStatusH\x00R\x06statusB\t\n" +
-	"\apayload\"\xc1\x03\n" +
+	"\apayload\"\xdf\x02\n" +
 	"\x13ExecutionHubMessage\x12;\n" +
 	"\battached\x18\x01 \x01(\v2\x1d.veyport.v1.ExecutionAttachedH\x00R\battached\x122\n" +
 	"\x05start\x18\x02 \x01(\v2\x1a.veyport.v1.ExecutionStartH\x00R\x05start\x121\n" +
 	"\x05input\x18\x03 \x01(\v2\x19.veyport.v1.ExecutionDataH\x00R\x05input\x12<\n" +
-	"\tinput_eof\x18\x04 \x01(\v2\x1d.veyport.v1.ExecutionInputEOFH\x00R\binputEof\x12E\n" +
-	"\fscript_chunk\x18\x05 \x01(\v2 .veyport.v1.ExecutionScriptChunkH\x00R\vscriptChunk\x12?\n" +
-	"\n" +
-	"script_eof\x18\x06 \x01(\v2\x1e.veyport.v1.ExecutionScriptEOFH\x00R\tscriptEof\x125\n" +
+	"\tinput_eof\x18\x04 \x01(\v2\x1d.veyport.v1.ExecutionInputEOFH\x00R\binputEof\x125\n" +
 	"\x06cancel\x18\a \x01(\v2\x1b.veyport.v1.ExecutionCancelH\x00R\x06cancelB\t\n" +
-	"\apayload\"K\n" +
+	"\apayloadJ\x04\b\x05\x10\x06J\x04\b\x06\x10\aR\fscript_chunkR\n" +
+	"script_eof\"K\n" +
 	"\x11ExecutionAttached\x126\n" +
 	"\abinding\x18\x01 \x01(\v2\x1c.veyport.v1.ExecutionBindingR\abinding\"\xe2\x02\n" +
 	"\x0eExecutionStart\x126\n" +
@@ -6696,13 +6547,7 @@ const file_proto_veyport_v1_agent_proto_rawDesc = "" +
 	"\bsequence\x18\x01 \x01(\x04R\bsequence\"e\n" +
 	"\x12ExecutionOutputEOF\x123\n" +
 	"\x06output\x18\x01 \x01(\x0e2\x1b.veyport.v1.ExecutionOutputR\x06output\x12\x1a\n" +
-	"\bsequence\x18\x02 \x01(\x04R\bsequence\"B\n" +
-	"\x14ExecutionScriptChunk\x12\x16\n" +
-	"\x06offset\x18\x01 \x01(\x04R\x06offset\x12\x12\n" +
-	"\x04data\x18\x02 \x01(\fR\x04data\"D\n" +
-	"\x12ExecutionScriptEOF\x12\x16\n" +
-	"\x06length\x18\x01 \x01(\x04R\x06length\x12\x16\n" +
-	"\x06sha256\x18\x02 \x01(\fR\x06sha256\"\xfe\x01\n" +
+	"\bsequence\x18\x02 \x01(\x04R\bsequence\"\xfe\x01\n" +
 	"\x0fExecutionResult\x126\n" +
 	"\abinding\x18\x01 \x01(\v2\x1c.veyport.v1.ExecutionBindingR\abinding\x12\x14\n" +
 	"\x05state\x18\x02 \x01(\tR\x05state\x12\x1b\n" +
@@ -6790,7 +6635,7 @@ func file_proto_veyport_v1_agent_proto_rawDescGZIP() []byte {
 }
 
 var file_proto_veyport_v1_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_proto_veyport_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 80)
+var file_proto_veyport_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 78)
 var file_proto_veyport_v1_agent_proto_goTypes = []any{
 	(FileReadMode)(0),               // 0: veyport.v1.FileReadMode
 	(FileReadFailure)(0),            // 1: veyport.v1.FileReadFailure
@@ -6864,17 +6709,15 @@ var file_proto_veyport_v1_agent_proto_goTypes = []any{
 	(*ExecutionData)(nil),           // 69: veyport.v1.ExecutionData
 	(*ExecutionInputEOF)(nil),       // 70: veyport.v1.ExecutionInputEOF
 	(*ExecutionOutputEOF)(nil),      // 71: veyport.v1.ExecutionOutputEOF
-	(*ExecutionScriptChunk)(nil),    // 72: veyport.v1.ExecutionScriptChunk
-	(*ExecutionScriptEOF)(nil),      // 73: veyport.v1.ExecutionScriptEOF
-	(*ExecutionResult)(nil),         // 74: veyport.v1.ExecutionResult
-	(*UpdateCapabilities)(nil),      // 75: veyport.v1.UpdateCapabilities
-	(*AgentUpdateRequest)(nil),      // 76: veyport.v1.AgentUpdateRequest
-	(*AgentUpdateStatus)(nil),       // 77: veyport.v1.AgentUpdateStatus
-	(*UpdateConfirmation)(nil),      // 78: veyport.v1.UpdateConfirmation
-	(*UpdateArtifactRequest)(nil),   // 79: veyport.v1.UpdateArtifactRequest
-	(*UpdateArtifactChunk)(nil),     // 80: veyport.v1.UpdateArtifactChunk
-	(*UpdateAuthorization)(nil),     // 81: veyport.v1.UpdateAuthorization
-	(*UpdateBootstrapRequest)(nil),  // 82: veyport.v1.UpdateBootstrapRequest
+	(*ExecutionResult)(nil),         // 72: veyport.v1.ExecutionResult
+	(*UpdateCapabilities)(nil),      // 73: veyport.v1.UpdateCapabilities
+	(*AgentUpdateRequest)(nil),      // 74: veyport.v1.AgentUpdateRequest
+	(*AgentUpdateStatus)(nil),       // 75: veyport.v1.AgentUpdateStatus
+	(*UpdateConfirmation)(nil),      // 76: veyport.v1.UpdateConfirmation
+	(*UpdateArtifactRequest)(nil),   // 77: veyport.v1.UpdateArtifactRequest
+	(*UpdateArtifactChunk)(nil),     // 78: veyport.v1.UpdateArtifactChunk
+	(*UpdateAuthorization)(nil),     // 79: veyport.v1.UpdateAuthorization
+	(*UpdateBootstrapRequest)(nil),  // 80: veyport.v1.UpdateBootstrapRequest
 }
 var file_proto_veyport_v1_agent_proto_depIdxs = []int32{
 	5,   // 0: veyport.v1.AgentMessage.heartbeat:type_name -> veyport.v1.Heartbeat
@@ -6894,8 +6737,8 @@ var file_proto_veyport_v1_agent_proto_depIdxs = []int32{
 	53,  // 14: veyport.v1.AgentMessage.execution_capabilities:type_name -> veyport.v1.ExecutionCapabilities
 	58,  // 15: veyport.v1.AgentMessage.execution_prepared:type_name -> veyport.v1.ExecutionPrepared
 	62,  // 16: veyport.v1.AgentMessage.execution_status:type_name -> veyport.v1.ExecutionStatus
-	75,  // 17: veyport.v1.AgentMessage.update_capabilities:type_name -> veyport.v1.UpdateCapabilities
-	77,  // 18: veyport.v1.AgentMessage.update_status:type_name -> veyport.v1.AgentUpdateStatus
+	73,  // 17: veyport.v1.AgentMessage.update_capabilities:type_name -> veyport.v1.UpdateCapabilities
+	75,  // 18: veyport.v1.AgentMessage.update_status:type_name -> veyport.v1.AgentUpdateStatus
 	8,   // 19: veyport.v1.AgentMessage.application_capabilities:type_name -> veyport.v1.ApplicationCapabilities
 	19,  // 20: veyport.v1.AgentMessage.application_closed:type_name -> veyport.v1.ApplicationClosed
 	6,   // 21: veyport.v1.HubMessage.heartbeat_ack:type_name -> veyport.v1.HeartbeatAck
@@ -6920,8 +6763,8 @@ var file_proto_veyport_v1_agent_proto_depIdxs = []int32{
 	59,  // 40: veyport.v1.HubMessage.execution_attach:type_name -> veyport.v1.ExecutionAttachRequest
 	60,  // 41: veyport.v1.HubMessage.execution_cancel:type_name -> veyport.v1.ExecutionCancel
 	61,  // 42: veyport.v1.HubMessage.execution_status_request:type_name -> veyport.v1.ExecutionStatusRequest
-	76,  // 43: veyport.v1.HubMessage.agent_update_request:type_name -> veyport.v1.AgentUpdateRequest
-	78,  // 44: veyport.v1.HubMessage.update_confirmation:type_name -> veyport.v1.UpdateConfirmation
+	74,  // 43: veyport.v1.HubMessage.agent_update_request:type_name -> veyport.v1.AgentUpdateRequest
+	76,  // 44: veyport.v1.HubMessage.update_confirmation:type_name -> veyport.v1.UpdateConfirmation
 	11,  // 45: veyport.v1.HubMessage.application_open:type_name -> veyport.v1.ApplicationOpen
 	18,  // 46: veyport.v1.HubMessage.application_close:type_name -> veyport.v1.ApplicationClose
 	23,  // 47: veyport.v1.Heartbeat.system_info:type_name -> veyport.v1.SystemInfo
@@ -6954,47 +6797,45 @@ var file_proto_veyport_v1_agent_proto_depIdxs = []int32{
 	55,  // 74: veyport.v1.ExecutionAttachRequest.binding:type_name -> veyport.v1.ExecutionBinding
 	55,  // 75: veyport.v1.ExecutionCancel.binding:type_name -> veyport.v1.ExecutionBinding
 	55,  // 76: veyport.v1.ExecutionStatus.binding:type_name -> veyport.v1.ExecutionBinding
-	74,  // 77: veyport.v1.ExecutionStatus.result:type_name -> veyport.v1.ExecutionResult
+	72,  // 77: veyport.v1.ExecutionStatus.result:type_name -> veyport.v1.ExecutionResult
 	59,  // 78: veyport.v1.ExecutionAgentMessage.attach:type_name -> veyport.v1.ExecutionAttachRequest
 	67,  // 79: veyport.v1.ExecutionAgentMessage.started:type_name -> veyport.v1.ExecutionStarted
 	68,  // 80: veyport.v1.ExecutionAgentMessage.start_failed:type_name -> veyport.v1.ExecutionStartFailed
 	69,  // 81: veyport.v1.ExecutionAgentMessage.stdout:type_name -> veyport.v1.ExecutionData
 	69,  // 82: veyport.v1.ExecutionAgentMessage.stderr:type_name -> veyport.v1.ExecutionData
 	71,  // 83: veyport.v1.ExecutionAgentMessage.output_eof:type_name -> veyport.v1.ExecutionOutputEOF
-	74,  // 84: veyport.v1.ExecutionAgentMessage.result:type_name -> veyport.v1.ExecutionResult
+	72,  // 84: veyport.v1.ExecutionAgentMessage.result:type_name -> veyport.v1.ExecutionResult
 	62,  // 85: veyport.v1.ExecutionAgentMessage.status:type_name -> veyport.v1.ExecutionStatus
 	65,  // 86: veyport.v1.ExecutionHubMessage.attached:type_name -> veyport.v1.ExecutionAttached
 	66,  // 87: veyport.v1.ExecutionHubMessage.start:type_name -> veyport.v1.ExecutionStart
 	69,  // 88: veyport.v1.ExecutionHubMessage.input:type_name -> veyport.v1.ExecutionData
 	70,  // 89: veyport.v1.ExecutionHubMessage.input_eof:type_name -> veyport.v1.ExecutionInputEOF
-	72,  // 90: veyport.v1.ExecutionHubMessage.script_chunk:type_name -> veyport.v1.ExecutionScriptChunk
-	73,  // 91: veyport.v1.ExecutionHubMessage.script_eof:type_name -> veyport.v1.ExecutionScriptEOF
-	60,  // 92: veyport.v1.ExecutionHubMessage.cancel:type_name -> veyport.v1.ExecutionCancel
-	55,  // 93: veyport.v1.ExecutionAttached.binding:type_name -> veyport.v1.ExecutionBinding
-	55,  // 94: veyport.v1.ExecutionStart.binding:type_name -> veyport.v1.ExecutionBinding
-	54,  // 95: veyport.v1.ExecutionStart.limits:type_name -> veyport.v1.ExecutionLimits
-	55,  // 96: veyport.v1.ExecutionStarted.binding:type_name -> veyport.v1.ExecutionBinding
-	55,  // 97: veyport.v1.ExecutionStartFailed.binding:type_name -> veyport.v1.ExecutionBinding
-	2,   // 98: veyport.v1.ExecutionOutputEOF.output:type_name -> veyport.v1.ExecutionOutput
-	55,  // 99: veyport.v1.ExecutionResult.binding:type_name -> veyport.v1.ExecutionBinding
-	75,  // 100: veyport.v1.UpdateBootstrapRequest.capabilities:type_name -> veyport.v1.UpdateCapabilities
-	3,   // 101: veyport.v1.AgentService.Connect:input_type -> veyport.v1.AgentMessage
-	63,  // 102: veyport.v1.AgentService.Execute:input_type -> veyport.v1.ExecutionAgentMessage
-	20,  // 103: veyport.v1.AgentService.ApplicationProxy:input_type -> veyport.v1.ApplicationAgentMessage
-	79,  // 104: veyport.v1.AgentService.DownloadUpdate:input_type -> veyport.v1.UpdateArtifactRequest
-	79,  // 105: veyport.v1.AgentService.AuthorizeUpdate:input_type -> veyport.v1.UpdateArtifactRequest
-	82,  // 106: veyport.v1.AgentService.BootstrapUpdate:input_type -> veyport.v1.UpdateBootstrapRequest
-	4,   // 107: veyport.v1.AgentService.Connect:output_type -> veyport.v1.HubMessage
-	64,  // 108: veyport.v1.AgentService.Execute:output_type -> veyport.v1.ExecutionHubMessage
-	21,  // 109: veyport.v1.AgentService.ApplicationProxy:output_type -> veyport.v1.ApplicationHubMessage
-	80,  // 110: veyport.v1.AgentService.DownloadUpdate:output_type -> veyport.v1.UpdateArtifactChunk
-	81,  // 111: veyport.v1.AgentService.AuthorizeUpdate:output_type -> veyport.v1.UpdateAuthorization
-	76,  // 112: veyport.v1.AgentService.BootstrapUpdate:output_type -> veyport.v1.AgentUpdateRequest
-	107, // [107:113] is the sub-list for method output_type
-	101, // [101:107] is the sub-list for method input_type
-	101, // [101:101] is the sub-list for extension type_name
-	101, // [101:101] is the sub-list for extension extendee
-	0,   // [0:101] is the sub-list for field type_name
+	60,  // 90: veyport.v1.ExecutionHubMessage.cancel:type_name -> veyport.v1.ExecutionCancel
+	55,  // 91: veyport.v1.ExecutionAttached.binding:type_name -> veyport.v1.ExecutionBinding
+	55,  // 92: veyport.v1.ExecutionStart.binding:type_name -> veyport.v1.ExecutionBinding
+	54,  // 93: veyport.v1.ExecutionStart.limits:type_name -> veyport.v1.ExecutionLimits
+	55,  // 94: veyport.v1.ExecutionStarted.binding:type_name -> veyport.v1.ExecutionBinding
+	55,  // 95: veyport.v1.ExecutionStartFailed.binding:type_name -> veyport.v1.ExecutionBinding
+	2,   // 96: veyport.v1.ExecutionOutputEOF.output:type_name -> veyport.v1.ExecutionOutput
+	55,  // 97: veyport.v1.ExecutionResult.binding:type_name -> veyport.v1.ExecutionBinding
+	73,  // 98: veyport.v1.UpdateBootstrapRequest.capabilities:type_name -> veyport.v1.UpdateCapabilities
+	3,   // 99: veyport.v1.AgentService.Connect:input_type -> veyport.v1.AgentMessage
+	63,  // 100: veyport.v1.AgentService.Execute:input_type -> veyport.v1.ExecutionAgentMessage
+	20,  // 101: veyport.v1.AgentService.ApplicationProxy:input_type -> veyport.v1.ApplicationAgentMessage
+	77,  // 102: veyport.v1.AgentService.DownloadUpdate:input_type -> veyport.v1.UpdateArtifactRequest
+	77,  // 103: veyport.v1.AgentService.AuthorizeUpdate:input_type -> veyport.v1.UpdateArtifactRequest
+	80,  // 104: veyport.v1.AgentService.BootstrapUpdate:input_type -> veyport.v1.UpdateBootstrapRequest
+	4,   // 105: veyport.v1.AgentService.Connect:output_type -> veyport.v1.HubMessage
+	64,  // 106: veyport.v1.AgentService.Execute:output_type -> veyport.v1.ExecutionHubMessage
+	21,  // 107: veyport.v1.AgentService.ApplicationProxy:output_type -> veyport.v1.ApplicationHubMessage
+	78,  // 108: veyport.v1.AgentService.DownloadUpdate:output_type -> veyport.v1.UpdateArtifactChunk
+	79,  // 109: veyport.v1.AgentService.AuthorizeUpdate:output_type -> veyport.v1.UpdateAuthorization
+	74,  // 110: veyport.v1.AgentService.BootstrapUpdate:output_type -> veyport.v1.AgentUpdateRequest
+	105, // [105:111] is the sub-list for method output_type
+	99,  // [99:105] is the sub-list for method input_type
+	99,  // [99:99] is the sub-list for extension type_name
+	99,  // [99:99] is the sub-list for extension extendee
+	0,   // [0:99] is the sub-list for field type_name
 }
 
 func init() { file_proto_veyport_v1_agent_proto_init() }
@@ -7082,8 +6923,6 @@ func file_proto_veyport_v1_agent_proto_init() {
 		(*ExecutionHubMessage_Start)(nil),
 		(*ExecutionHubMessage_Input)(nil),
 		(*ExecutionHubMessage_InputEof)(nil),
-		(*ExecutionHubMessage_ScriptChunk)(nil),
-		(*ExecutionHubMessage_ScriptEof)(nil),
 		(*ExecutionHubMessage_Cancel)(nil),
 	}
 	type x struct{}
@@ -7092,7 +6931,7 @@ func file_proto_veyport_v1_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_veyport_v1_agent_proto_rawDesc), len(file_proto_veyport_v1_agent_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   80,
+			NumMessages:   78,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

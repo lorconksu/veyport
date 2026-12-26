@@ -1,9 +1,7 @@
 package grpcserver
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"io"
 	"syscall"
@@ -121,17 +119,12 @@ func sendExecution(stream pb.AgentService_ExecuteServer, s *ExecutionSession) er
 		return stream.Context().Err()
 	}
 	// Dequeue can win a select against cancellation. Refuse stale authority
-	// before transferring protected input, then check again before Start.
+	// before authorization and check again before Start.
 	s.mu.Lock()
 	err := s.validateLaunchLocked(stream.Context())
 	s.mu.Unlock()
 	if err != nil {
 		return err
-	}
-	if dispatch.script != nil {
-		if err := sendProtectedScript(stream, s, dispatch.script); err != nil {
-			return err
-		}
 	}
 	if dispatch.beforeStart != nil {
 		if err := dispatch.beforeStart(); err != nil {
@@ -140,9 +133,6 @@ func sendExecution(stream pb.AgentService_ExecuteServer, s *ExecutionSession) er
 	}
 	s.mu.Lock()
 	err = s.validateLaunchLocked(stream.Context())
-	if err == nil && dispatch.start.AdmissionExpiresUnixMilli != 0 && dispatch.start.AdmissionExpiresUnixMilli <= time.Now().UnixMilli() {
-		err = status.Error(codes.DeadlineExceeded, "execution authority expired before launch")
-	}
 	if err == nil {
 		// Cancel closes Done under this mutex, so a withdrawn session cannot
 		// become a Start attempt. Release it before any transport I/O.
@@ -196,48 +186,6 @@ func (s *ExecutionSession) validateLaunchLocked(ctx context.Context) error {
 		return status.Error(codes.DeadlineExceeded, "execution authority expired before launch")
 	}
 	return nil
-}
-
-func sendProtectedScript(stream pb.AgentService_ExecuteServer, s *ExecutionSession, reader io.Reader) error {
-	buffer := make([]byte, MaxExecutionFrameBytes)
-	hash := sha256.New()
-	var offset uint64
-	for {
-		if s.preparationExpired(time.Now()) {
-			return status.Error(codes.DeadlineExceeded, "protected transfer expired")
-		}
-		n, err := reader.Read(buffer)
-		if s.preparationExpired(time.Now()) {
-			return status.Error(codes.DeadlineExceeded, "protected transfer expired")
-		}
-		if n > 0 {
-			if offset+uint64(n) > s.scriptLength {
-				return status.Error(codes.DataLoss, "protected input length mismatch")
-			}
-			_, _ = hash.Write(buffer[:n])
-			if sendErr := stream.Send(&pb.ExecutionHubMessage{Payload: &pb.ExecutionHubMessage_ScriptChunk{ScriptChunk: &pb.ExecutionScriptChunk{Offset: offset, Data: append([]byte(nil), buffer[:n]...)}}}); sendErr != nil {
-				return sendErr
-			}
-			offset += uint64(n)
-		}
-		if err != nil {
-			if err != io.EOF {
-				return err
-			}
-			break
-		}
-		select {
-		case <-s.Done:
-			return errors.New(s.Reason())
-		case <-stream.Context().Done():
-			return stream.Context().Err()
-		default:
-		}
-	}
-	if offset != s.scriptLength || !bytes.Equal(hash.Sum(nil), s.scriptHash) {
-		return status.Error(codes.DataLoss, "protected input content mismatch")
-	}
-	return stream.Send(&pb.ExecutionHubMessage{Payload: &pb.ExecutionHubMessage_ScriptEof{ScriptEof: &pb.ExecutionScriptEOF{Length: offset, Sha256: append([]byte(nil), s.scriptHash...)}}})
 }
 
 func receiveExecution(stream pb.AgentService_ExecuteServer, s *ExecutionSession) error {

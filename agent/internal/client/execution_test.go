@@ -65,7 +65,7 @@ func (h *executionTestHub) Connect(stream pb.AgentService_ConnectServer) error {
 		return err
 	}
 	caps := msg.GetExecutionCapabilities()
-	if caps == nil || !caps.StandardExec || caps.ProtectedScript || caps.BootId == "" {
+	if caps == nil || !caps.StandardExec || caps.BootId == "" {
 		return fmt.Errorf("invalid execution capabilities")
 	}
 	if err = stream.Send(&pb.HubMessage{Payload: &pb.HubMessage_ExecutionPrepare{ExecutionPrepare: &pb.ExecutionPrepare{ExecutionId: "tls-stream", NodeId: "node", Command: "head -c 2097152 /dev/zero; printf problem >&2; exit 42"}}}); err != nil {
@@ -438,7 +438,12 @@ func TestUnexpectedProtectedScriptCancelsOrdinaryExecution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stream := &mockExecutionStream{ctx: context.Background(), recv: []*pb.ExecutionHubMessage{{Payload: &pb.ExecutionHubMessage_ScriptChunk{ScriptChunk: &pb.ExecutionScriptChunk{Data: []byte("forbidden")}}}}}
+	// Legacy field 5 encoded a script chunk. It must never be treated as stdin.
+	var legacy pb.ExecutionHubMessage
+	if err := proto.Unmarshal([]byte{0x2a, 3, 0x12, 1, 'x'}, &legacy); err != nil {
+		t.Fatal(err)
+	}
+	stream := &mockExecutionStream{ctx: context.Background(), recv: []*pb.ExecutionHubMessage{&legacy}}
 	if err = receiveExecutionInput(stream, run, prepared.Binding); err != io.EOF {
 		t.Fatal(err)
 	}

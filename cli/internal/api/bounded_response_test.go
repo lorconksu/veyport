@@ -11,7 +11,7 @@ import (
 	"github.com/wyiu/veyport/cli/internal/cmdutil"
 )
 
-func TestBoundedSecurityResponses(t *testing.T) {
+func TestBoundedJSONResponses(t *testing.T) {
 	for _, test := range []struct {
 		name, body string
 		want       int
@@ -21,8 +21,8 @@ func TestBoundedSecurityResponses(t *testing.T) {
 			defer srv.Close()
 			client := NewClient(srv.URL, "")
 			client.MaxResponseBytes = 64
-			var result SecurityPolicyStatus
-			err := client.Get(context.Background(), "/api/audit-policy", nil, &result)
+			var result map[string]string
+			err := client.Get(context.Background(), "/api/test", nil, &result)
 			if cmdutil.Code(err) != test.want {
 				t.Fatalf("err=%v", err)
 			}
@@ -30,7 +30,7 @@ func TestBoundedSecurityResponses(t *testing.T) {
 	}
 }
 
-func TestBoundedSecurityInterruptedResponse(t *testing.T) {
+func TestBoundedJSONInterruptedResponse(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", "100")
 		_, _ = io.WriteString(w, "{")
@@ -38,8 +38,8 @@ func TestBoundedSecurityInterruptedResponse(t *testing.T) {
 	defer srv.Close()
 	client := NewClient(srv.URL, "")
 	client.MaxResponseBytes = 128
-	var result SecurityPolicyStatus
-	if err := client.Get(context.Background(), "/api/audit-policy", nil, &result); cmdutil.Code(err) != cmdutil.ExitConn {
+	var result map[string]string
+	if err := client.Get(context.Background(), "/api/test", nil, &result); cmdutil.Code(err) != cmdutil.ExitConn {
 		t.Fatal(err)
 	}
 }

@@ -21,7 +21,7 @@ func authorityPreparedSession(t *testing.T) (*ExecutionSessions, *ExecutionSessi
 	cm := connmgrForExecutionTest()
 	control := cm.GetConn("node").Stream
 	es := NewExecutionSessions(nil, cm)
-	es.SetCapabilities("node", control, &pb.ExecutionCapabilities{ProtocolVersion: 1, StandardExec: true, ProtectedScript: true, BootId: "boot"})
+	es.SetCapabilities("node", control, &pb.ExecutionCapabilities{ProtocolVersion: 1, StandardExec: true, BootId: "boot"})
 	s, err := es.Register("node", "authority", "actor", "", []byte("id"))
 	if err != nil {
 		t.Fatal(err)
@@ -69,11 +69,11 @@ func TestWithdrawnExecutionCapabilityCannotAttachOrLaunchPreparedWork(t *testing
 	}
 	// A stale generation must not withdraw the live connection's capability.
 	es.SetCapabilities("node", &mockStream{}, nil)
-	if !es.SupportsProtected("node") {
+	if !es.Supports("node") {
 		t.Fatal("stale capability publication changed the current generation")
 	}
 	es.SetCapabilities("node", s.connection.Stream, nil)
-	if es.Supports("node") || es.SupportsProtected("node") {
+	if es.Supports("node") {
 		t.Fatal("withdrawn capability retained execution authority")
 	}
 	if _, err := es.Attach("node", attach); err == nil || s.ticketUsed {
@@ -118,19 +118,11 @@ func TestCancelledExecutionAttachmentAndDispatchCannotConsumeStart(t *testing.T)
 			t.Fatal("cancelled Standard preparation became dispatched")
 		}
 	})
-	t.Run("cancelled-protected-dispatch", func(t *testing.T) {
-		script := []byte("true\n")
-		s := protectedSession(t, script)
-		s.Cancel("authority revoked before launch")
-		if err := s.DispatchProtected([]byte("hub-verified receipt"), time.Now().Add(time.Second).UnixMilli(), "2", bytes.NewReader(script), func() error { return nil }); err == nil || s.dispatch || s.StartAttempted() || len(s.start) != 0 {
-			t.Fatal("cancelled protected preparation became dispatched")
-		}
-	})
 }
 
 func TestExecutionInputRejectionPreservesExactSequenceAndSingleEOF(t *testing.T) {
 	s := executionReceiveSession(t)
-	if err := s.Configure(true, nil, 0, DefaultExecutionLimits()); err == nil {
+	if err := s.Configure(DefaultExecutionLimits()); err == nil {
 		t.Fatal("prepared identity and limits were reconfigured")
 	}
 	if err := s.SendInput(context.Background(), make([]byte, MaxExecutionFrameBytes+1)); err == nil || s.inputSequence != 0 || len(s.stdin) != 0 {
