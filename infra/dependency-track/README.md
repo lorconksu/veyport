@@ -2,14 +2,14 @@
 
 The local importer connects Veyport's existing verified release pipeline to a LAN-only Dependency-Track 5.x instance. It needs outbound HTTPS and does not expose Dependency-Track publicly or run GitHub Actions jobs on a private runner.
 
-Every ten minutes the systemd timer checks published stable GitHub releases since `not_before`. For each new version it imports four projects:
+Every ten minutes the systemd timer checks published stable GitHub releases since `not_before`. Each new version supplies two projects.
 
 | Project | Inventory source |
 |---|---|
 | `Veyport / veyport` | SPDX evidence from the exact shipped main image, including the embedded Go binaries and OS packages |
-| `Veyport / audit-ingest` | Exact published audit-ingest image evidence |
-| `Veyport / audit-export` | Exact published audit-export image evidence |
 | `Veyport / frontend dependencies` | `web/package.json` and `web/package-lock.json` from the immutable release commit, including development dependencies |
+
+For historical three-image releases, the importer also verifies and imports the audit-ingest and audit-export inventories. It rejects partial sets of image reports and preserves prior per-project retry state.
 
 Image inventories are converted to CycloneDX with the same pinned Syft version used by the release pipeline. The frontend inventory is a source lockfile inventory, not a measurement of which packages survived bundling. Each project version uses the release version; component metadata records the commit and image digest where applicable. Stable versions remain separately visible; prereleases and PR builds are excluded. No release gate or vulnerability suppression is added.
 

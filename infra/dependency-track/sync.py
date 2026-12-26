@@ -23,7 +23,8 @@ import urllib.parse
 import urllib.request
 import uuid
 
-TARGETS = ('veyport', 'audit-ingest', 'audit-export')
+TARGETS = ('veyport',)
+LEGACY_TARGETS = ('veyport', 'audit-ingest', 'audit-export')
 MAX_JSON = 8 << 20
 MAX_ARCHIVE = 16 << 20
 MAX_EXPANDED = 128 << 20
@@ -78,7 +79,9 @@ def evidence(data, expected_digest, tag):
     if not re.fullmatch(r'sha256:[0-9a-f]{64}', expected_digest or '') or digest(data) != expected_digest:
         raise IntegrationError('Release evidence SHA256 mismatch or missing GitHub digest')
     wanted = {'DELIVERY_SHA256SUMS', 'published-images.txt', 'reports/build-artifact-manifest.json'}
-    wanted.update(f'reports/{target}.{suffix}' for target in TARGETS for suffix in ('spdx.json', 'scan-binding.json'))
+    suffixes = ('spdx.json', 'scan-binding.json')
+    wanted.update(f'reports/veyport.{suffix}' for suffix in suffixes)
+    historical = {f'reports/{target}.{suffix}' for target in LEGACY_TARGETS[1:] for suffix in suffixes}
     found, seen, total = {}, set(), 0
     with tarfile.open(fileobj=io.BytesIO(data), mode='r|gz') as archive:
         for entry in archive:
@@ -89,10 +92,16 @@ def evidence(data, expected_digest, tag):
                     or not (entry.isfile() or entry.isdir())):
                 raise IntegrationError('Unsafe or oversized evidence archive')
             seen.add(entry.name)
-            if entry.name in wanted:
+            if entry.name in wanted or entry.name in historical:
                 if not entry.isfile():
                     raise IntegrationError('Evidence entry is not a regular file')
                 found[entry.name] = archive.extractfile(entry).read(MAX_JSON + 1)
+    # Historical releases must supply the full set, even if one binding is missing.
+    if historical.intersection(found):
+        wanted.update(historical)
+        targets = LEGACY_TARGETS
+    else:
+        targets = TARGETS
     if set(found) != wanted:
         raise IntegrationError('Required release evidence is missing')
     checksums = {}
@@ -109,7 +118,9 @@ def evidence(data, expected_digest, tag):
     if not re.fullmatch(r'[0-9a-f]{40}', revision) or tag != 'v' + version:
         raise IntegrationError('Release tag and evidence identity disagree')
     published = found['published-images.txt'].decode().splitlines()
-    for target in TARGETS:
+    if len(published) != len(targets):
+        raise IntegrationError('Published image binding count mismatch')
+    for target in targets:
         binding = json.loads(found[f'reports/{target}.scan-binding.json'])
         image = 'veyport' if target == 'veyport' else 'veyport-' + target
         image_digest = binding['published_index_digest']
@@ -117,7 +128,7 @@ def evidence(data, expected_digest, tag):
                 or not re.fullmatch(r'sha256:[0-9a-f]{64}', image_digest)
                 or 'docker.io/yiucloud/' + image + '@' + image_digest not in published):
             raise IntegrationError('Published image binding mismatch: ' + target)
-    return found, revision, version
+    return found, revision, version, targets
 
 
 def select_releases(config):
@@ -218,9 +229,12 @@ def sync(config, key, directory):
         previous = state['release_digests'].get(identity)
         if previous and previous != asset_digest:
             raise IntegrationError('Previously imported release evidence was replaced: ' + tag)
-        names = [f'Veyport / {target}' for target in TARGETS] + ['Veyport / frontend dependencies']
-        keys = [identity + ':' + name for name in names]
-        if all(k in state['imports'] for k in keys):
+        # Older state files predate single-image releases. Keep all old retry keys.
+        recorded = tuple(state.setdefault('release_targets', {}).get(identity, LEGACY_TARGETS))
+        if recorded not in (LEGACY_TARGETS, TARGETS):
+            raise IntegrationError('Unknown release inventory')
+        if all(f'{identity}:Veyport / {target}' in state['imports']
+               for target in (*recorded, 'frontend dependencies')):
             continue
         expected_url = f'https://github.com/{config["repository"]}/releases/download/{tag}/release-evidence.tar.gz'
         if asset['browser_download_url'] != expected_url or not 0 < asset['size'] <= MAX_ARCHIVE:
@@ -228,18 +242,20 @@ def sync(config, key, directory):
         data = read_url(expected_url, MAX_ARCHIVE)
         if len(data) != asset['size']:
             raise IntegrationError('Release asset length mismatch')
-        files, revision, version = evidence(data, asset_digest, tag)
+        files, revision, version, targets = evidence(data, asset_digest, tag)
+        names = [f'Veyport / {target}' for target in (*targets, 'frontend dependencies')]
+        state['release_targets'][identity] = targets
         # Persist identity before the first upload so partial retries detect replacement.
         state['release_digests'][identity] = asset_digest
         write_state(path, state)
         with tempfile.TemporaryDirectory(prefix='sbom-', dir=directory) as temporary:
             work = Path(temporary)
             for index, name in enumerate(names):
-                state_key = keys[index]
+                state_key = identity + ':' + name
                 if state_key in state['imports']:
                     continue
-                if index < len(TARGETS):
-                    target = TARGETS[index]
+                if index < len(targets):
+                    target = targets[index]
                     source = work / 'image.spdx.json'
                     source.write_bytes(files[f'reports/{target}.spdx.json'])
                     bom = syft_json(config['syft'], ['convert', str(source)], work)
