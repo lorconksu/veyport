@@ -47,7 +47,10 @@ class EvidenceTests(unittest.TestCase):
         found, _, _, actual = sync.evidence(data, sync.digest(data), 'v1.2.3')
         self.assertEqual(actual, targets)
         self.assertEqual(len(found), 9)
-        for data in (archive_fixture(targets=targets[:-1]),
+        # Dropping all legacy reports and image references cannot turn a
+        # checksummed three-image release into a valid single-image release.
+        for data in (archive_fixture({'DELIVERY_SHA256SUMS': found['DELIVERY_SHA256SUMS']}),
+                     archive_fixture(targets=targets[:-1]),
                      archive_fixture({'reports/audit-export.spdx.json': b'altered'}, targets=targets),
                      archive_fixture({'published-images.txt': b'docker.io/yiucloud/veyport@sha256:' + b'b' * 64}, targets=targets)):
             with self.assertRaises(sync.IntegrationError):

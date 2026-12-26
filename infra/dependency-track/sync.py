@@ -96,13 +96,7 @@ def evidence(data, expected_digest, tag):
                 if not entry.isfile():
                     raise IntegrationError('Evidence entry is not a regular file')
                 found[entry.name] = archive.extractfile(entry).read(MAX_JSON + 1)
-    # Historical releases must supply the full set, even if one binding is missing.
-    if historical.intersection(found):
-        wanted.update(historical)
-        targets = LEGACY_TARGETS
-    else:
-        targets = TARGETS
-    if set(found) != wanted:
+    if not wanted.issubset(found):
         raise IntegrationError('Required release evidence is missing')
     checksums = {}
     for line in found['DELIVERY_SHA256SUMS'].decode().splitlines():
@@ -110,6 +104,13 @@ def evidence(data, expected_digest, tag):
         if not match or match[2] in checksums:
             raise IntegrationError('Malformed or duplicate evidence checksum')
         checksums[match[2]] = match[1]
+    # A checksum entry still requires the corresponding report, even when
+    # every legacy report has been stripped from the archive.
+    targets = TARGETS
+    if historical.intersection(found) or historical.intersection(checksums):
+        if not historical.issubset(found):
+            raise IntegrationError('Historical release evidence is incomplete')
+        targets = LEGACY_TARGETS
     for name, content in found.items():
         if name.startswith('reports/') and checksums.get(name) != hashlib.sha256(content).hexdigest():
             raise IntegrationError('Inner evidence checksum mismatch: ' + name)
