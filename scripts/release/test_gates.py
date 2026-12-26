@@ -55,9 +55,8 @@ class ReleaseGates(unittest.TestCase):
             tools.mkdir()
             raw = b'{"schemaVersion":2,"synthetic":"exact fixture manifest"}'
             digest = "sha256:" + hashlib.sha256(raw).hexdigest()
-            for target in ("veyport", "audit-ingest", "audit-export"):
-                (delivery / (target + ".oci.tar")).write_bytes(b"synthetic scanned archive")
-                (delivery / "reports" / (target + ".digest")).write_text(digest + "\n")
+            (delivery / "veyport.oci.tar").write_bytes(b"synthetic scanned archive")
+            (delivery / "reports" / "veyport.digest").write_text(digest + "\n")
             files = sorted(p for p in delivery.rglob("*") if p.is_file())
             (delivery / "DELIVERY_SHA256SUMS").write_text("".join(hashlib.sha256(p.read_bytes()).hexdigest() + "  " + str(p.relative_to(delivery)) + "\n" for p in files))
             (root / "manifest").write_bytes(raw)
@@ -126,22 +125,23 @@ if os.environ['TAG_MODE']=='create-lostreply': print('private-upstream-canary',f
             result, calls = run("absent")
             self.assertEqual(result.returncode, 0, result.stderr)
             copies = [call for call in calls if call[0] == "copy"]
-            self.assertEqual(len(copies), 3)
+            self.assertEqual(len(copies), 1)
             self.assertTrue(all("--all" in call and "--preserve-digests" in call for call in copies))
             self.assertTrue(all(call[-1].endswith(":prototype-ssh-passthrough.1") for call in copies))
-            self.assertEqual({tuple(call[-2:]) for call in copies}, {
-                ("oci-archive:" + str(delivery / (target + ".oci.tar")), "docker://docker.io/yiucloud/" + repository + ":prototype-ssh-passthrough.1")
-                for target, repository in (("veyport", "veyport"), ("audit-ingest", "veyport-audit-ingest"), ("audit-export", "veyport-audit-export"))
-            })
+            self.assertEqual(copies[0][-2:], [
+                "oci-archive:" + str(delivery / "veyport.oci.tar"),
+                "docker://docker.io/yiucloud/veyport:prototype-ssh-passthrough.1",
+            ])
+            self.assertEqual((delivery / "published-images.txt").read_text(),
+                             "docker.io/yiucloud/veyport@" + digest + "\n")
             result, calls = run("match")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertFalse(any(call[0] == "copy" for call in calls))
-            for repository in ("veyport", "veyport-audit-ingest", "veyport-audit-export"):
-                (root / ("docker:__docker.io_yiucloud_" + repository)).unlink()
+            (root / "docker:__docker.io_yiucloud_veyport").unlink()
             result, calls = run("absent", prototype_channel="application-access")
             self.assertEqual(result.returncode, 0, result.stderr)
             copies = [call for call in calls if call[0] == "copy"]
-            self.assertEqual(len(copies), 3)
+            self.assertEqual(len(copies), 1)
             self.assertTrue(all(call[-1].endswith(":prototype-application-access.1") for call in copies))
             for prototype in (True, False):
                 for tag_mode in ("mismatch", "outage", "malformed", "orphan", "duplicate", "unrelated"):
@@ -154,11 +154,10 @@ if os.environ['TAG_MODE']=='create-lostreply': print('private-upstream-canary',f
                 self.assertFalse((root / "git-create-request.json").exists())
                 if not prototype:
                     copies = [call for call in calls if call[0] == "copy"]
-                    self.assertEqual(len(copies), 9)
+                    self.assertEqual(len(copies), 3)
                     self.assertTrue(all("--all" in call and "--preserve-digests" in call for call in copies))
                     self.assertEqual({tuple(call[-2:]) for call in copies}, {
-                        ("docker://docker.io/yiucloud/" + repository + "@" + digest, "docker://docker.io/yiucloud/" + repository + ":" + channel)
-                        for repository in ("veyport", "veyport-audit-ingest", "veyport-audit-export")
+                        ("docker://docker.io/yiucloud/veyport@" + digest, "docker://docker.io/yiucloud/veyport:" + channel)
                         for channel in ("2.0.50", "2.0", "latest")
                     })
                 result, calls = run("match", "annotated", prototype)
@@ -265,7 +264,10 @@ if os.environ['TAG_MODE']=='create-lostreply': print('private-upstream-canary',f
                 (directory / name).write_bytes(name.encode())
             (directory / "private-operator-config").write_text("synthetic-canary")
             data = manifest(directory, "2.0.50-prototype.1", "a" * 40)
-            self.assertEqual({r["path"] for r in data["binaries"]}, set(BINARIES))
+            self.assertCountEqual([r["path"] for r in data["binaries"]], [
+                "veyport", "veyport-agent-linux-amd64", "veyport-agent-linux-arm64",
+                "vey-linux-amd64", "vey-linux-arm64", "vey-darwin-amd64", "vey-darwin-arm64",
+            ])
             self.assertNotIn("synthetic-canary", (directory / "artifact-manifest.json").read_text())
             self.assertIn(hashlib.sha256(b"veyport").hexdigest() + "  veyport\n", (directory / "SHA256SUMS").read_text())
             (directory / "veyport").unlink()

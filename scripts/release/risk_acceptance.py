@@ -20,9 +20,9 @@ WORKFLOW = ".github/workflows/risk-approval.yml"
 ENVIRONMENT = "ssdf-risk-approval"
 TRUSTED_FILES = (WORKFLOW, "scripts/release/risk_acceptance.py")
 MAX_BYTES = 1 << 20
-SOURCE_SCOPES = {"source:go:" + n for n in ("hub", "agent", "cli", "proto", "infra/application-access/fixture")} | {"source:npm:web", "source:npm:tests/e2e", "source:pip:infra/audit-lab/storage"}
+SOURCE_SCOPES = {"source:go:" + n for n in ("hub", "agent", "cli", "proto", "infra/application-access/fixture")} | {"source:npm:web", "source:npm:tests/e2e"}
 SOURCE_SCOPES |= {"source:sast:" + n for n in ("sonar", "semgrep", "codeql")}
-IMAGE_SCOPES = {"image:" + n for n in ("veyport", "audit-ingest", "audit-export")}
+IMAGE_SCOPES = {"image:veyport"}
 NATIVE_SCOPES = {"native:grpc", "native:ssh"}
 FINDING_SCOPES = SOURCE_SCOPES | IMAGE_SCOPES | NATIVE_SCOPES
 

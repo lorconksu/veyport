@@ -50,15 +50,7 @@ RUN for bin in vey-linux-amd64 vey-linux-arm64 vey-darwin-amd64 vey-darwin-arm64
         sha256sum /out/$bin | awk '{print $1}' > /out/$bin.sha256; \
     done
 
-# Optional services are separately runnable targets and release artifacts.
-RUN cd hub && for service in ingest export; do for arch in amd64 arm64; do \
-      CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -ldflags="-X main.version=${VERSION}" \
-        -o /out/veyport-audit-$service-linux-$arch ./cmd/veyport-audit-$service/; \
-    done; done
-RUN for bin in /out/veyport /out/veyport-audit-*-linux-*; do \
-      sha256sum "$bin" | awk '{print $1}' > "$bin.sha256"; \
-    done
-
+RUN sha256sum /out/veyport | awk '{print $1}' > /out/veyport.sha256
 RUN cd hub && go run ./cmd/artifact-manifest --directory /out --version "${VERSION}" --revision "${REVISION}"
 
 # Stage 3: Minimal runtime (Wolfi — glibc-based, fast CVE patching, no systemd/ncurses/tar)
@@ -76,24 +68,6 @@ WORKDIR /app
 
 FROM scratch AS artifacts
 COPY --from=backend /out/ /
-
-FROM runtime-base AS audit-ingest
-ARG VERSION=dev
-ARG REVISION=unknown
-ARG TARGETARCH
-LABEL org.opencontainers.image.version=${VERSION} org.opencontainers.image.revision=${REVISION}
-COPY --from=backend /out/veyport-audit-ingest-linux-${TARGETARCH} /app/veyport-audit-ingest
-USER veyport
-ENTRYPOINT ["/app/veyport-audit-ingest"]
-
-FROM runtime-base AS audit-export
-ARG VERSION=dev
-ARG REVISION=unknown
-ARG TARGETARCH
-LABEL org.opencontainers.image.version=${VERSION} org.opencontainers.image.revision=${REVISION}
-COPY --from=backend /out/veyport-audit-export-linux-${TARGETARCH} /app/veyport-audit-export
-USER veyport
-ENTRYPOINT ["/app/veyport-audit-export"]
 
 FROM runtime-base AS veyport
 ARG VERSION=dev
