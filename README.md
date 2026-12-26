@@ -32,7 +32,9 @@
 
 Veyport gives you secure, day-to-day access to your servers through one self-hosted web interface. Browse remote file systems, stream logs in real time, open governed shell sessions, and transfer files without handing out SSH keys or bouncing between terminal sessions.
 
-The Standard profile runs as a single binary with no external service dependencies. The Hub embeds the full React frontend and uses SQLite for local state. An opt-in Enhanced audit profile adds an external receipt and encrypted archive service for protected command admission; it is not required for ordinary fleet access.
+The Hub runs as a single binary with no external service dependencies. It embeds the React frontend and uses SQLite for local state and audit history.
+
+> **Upgrading an existing Hub?** If your installation ever enrolled in Enhanced audit or has a pending enrollment, stay on the previous release and preserve your backups. This version supports Standard audit only and cannot downgrade an enrolled installation. See [Deployment](docs/wiki/Deployment.md#updating--redeploying).
 
 Veyport is built for home lab operators and small teams who need dependable access, useful audit metadata, and tight operational control. Authenticated users must enroll in TOTP, and permissions are checked at the Hub and agent boundaries.
 
@@ -50,10 +52,9 @@ for issue and pull-request expectations.
 - **Remote File Browser** — Browse remote file systems with syntax highlighting for 16 languages; resizable sidebar, refresh button, and binaries/forbidden paths shown but greyed out
 - **Secure File Transfers (Dropzone)** — Admin-only drag-and-drop chunked file uploads to a quarantined staging directory on the target server
 - **Email Notifications** — 8 configurable alert types (agent connect/disconnect, file uploads, login events, and more)
-- **Audit Logging** — Local audit metadata for security and workflow actions; optional Enhanced command evidence uses external admission receipts and encrypted originals
+- **Audit Logging** — Search local security and operational events, save filters, review and flag entries, and export audit records
 - **Command Passthrough** — The published CLI prototype supports `vey ssh <node> -- '<command>'` for one no-PTY command through the Hub; stdout, stderr, stdin, and exit results remain separate
 - **Verified Updates** — `vey update` updates the local CLI from its configured Hub; `vey servers update <node>` updates supported Standard agents while preserving their enrolled identity and configuration
-- **Optional Enhanced Audit** — External admission receipts and encrypted original evidence for covered commands, with redacted search projections kept separate
 - **2FA (TOTP)** — Mandatory TOTP-based two-factor authentication for all users, no exceptions
 - **Role-Based Access** — Admin, Auditor, and Viewer roles with per-server, per-path permissions enforced at both Hub and Agent layers
 - **LDAP Directory Integration** — Sign in against your existing directory (FreeIPA, OpenLDAP, AD) with group-to-role mapping, configured entirely from the admin UI with a built-in connection tester
@@ -79,10 +80,8 @@ users run as their mapped host account. See [SSH Gateway](docs/wiki/SSH-Gateway.
 for connection requirements and [Architecture](docs/wiki/Architecture.md#session-activity-and-lifetimes)
 for the current request-based session activity model.
 
-Enhanced command evidence covers the submitted command string or complete
-supported stdin script. It does not attest every internal shell instruction,
-fetched program, child-process action, or remote output; command execution is not
-a sandbox. The published command-passthrough prototype 9 includes Hub, CLI,
+Command history records metadata. The Hub does not record remote output or
+trace every shell instruction or child process. The published command-passthrough prototype 9 includes Hub, CLI,
 and agent artifacts. CLI prototype 6 is also compatible with the prototype 9
 Hub. These are prototype builds, not a stable or main-branch release. Verify
 current availability and qualification on the [release page](https://github.com/lorconksu/veyport/releases);
@@ -109,7 +108,7 @@ vey ssh web01 -- 'hostname; id'
 Human login is required to issue or renew the SSH certificate. Scripts may use
 an existing operator-issued certificate with a permitted REST credential; an
 API token alone cannot issue the certificate. See the [CLI automation guide](docs/wiki/CLI-Automation.md) for stdin, JSON,
-timeouts, retry safety, and Standard/Enhanced behavior.
+timeouts, retry safety, and execution history.
 
 ## Quick Start
 

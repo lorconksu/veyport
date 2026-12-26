@@ -33,7 +33,7 @@
 
 `vey` covers fleet visibility, remote file/log access, audit export, native
 interactive SSH, and (in the published command-passthrough prototype) no-PTY
-command passthrough and protected security administration. There is still no
+command passthrough. There is still no
 REST-driven `vey terminal` command mirroring the browser's SSE-based terminal
 stream; use the web dashboard's terminal (see [[Server Detail]]) for that
 specific flow, or `vey ssh` for a terminal from your own machine (see
@@ -41,7 +41,7 @@ specific flow, or `vey ssh` for a terminal from your own machine (see
 
 ![Overview diagram](../screenshots/diagram-cli-5d7a06d9.png)
 
-![Command execution and evidence diagram](../screenshots/diagram-command-execution-011.png)
+![Command execution diagram](../screenshots/diagram-command-execution-011.png)
 
 ## Connect to a server
 
@@ -71,22 +71,17 @@ The feature-branch command mode submits exactly one opaque command after `--`:
 
 ```bash
 vey ssh web01 -- 'uname -a'
-# Standard profile only: Enhanced rejects arbitrary nonempty stdin.
 printf 'hello\n' | vey ssh web01 -- 'cat'
 ```
 
 The client invokes OpenSSH directly and does not run the command in a local
-shell. Command mode has no PTY. With no redirected input, stdin is EOF. Standard
-mode streams redirected stdin. Enhanced mode requires empty stdin except for the
-exact forms `bash -s`, `/bin/bash -s`, `sh -s`, and `/bin/sh -s`, which accept a
-complete finite script before preparation and launch. Script arguments and mixed
-script/data stdin are not supported. The script cap is 16 MiB and its submission
-deadline is 120 seconds.
+shell. Command mode has no PTY. The CLI streams redirected stdin and sends
+EOF when no input is redirected.
 
 Stdout, stderr, and remote exit results remain separate. Exit 255 can represent
 either a remote result or an SSH transport failure; commands are not automatically
-retried after uncertain outcomes. Remote output is not part of the command
-evidence. The published command-passthrough prototype is Hub
+retried after uncertain outcomes. The Hub excludes remote output from execution
+history. The published command-passthrough prototype is Hub
 `2.0.50-prototype.9` / tag `prototype-ssh-passthrough.9`, with CLI and agent
 prototype 9 artifacts. Older CLI prototype 6 builds are also compatible with
 the Hub. These are prototype builds, not a stable or main-branch release. Check current
@@ -455,57 +450,24 @@ Opens a native interactive SSH session to a fleet server through the Hub's SSH g
 
 ### `vey ssh <server> -- '<command>'`
 
-Runs exactly one command string without a PTY. OpenSSH BatchMode is used;
-terminal stdin is EOF unless redirected. Standard mode forwards redirected stdin.
-Enhanced mode permits stdin only for the exact four shell script forms shown
-above, and collects the full script before launch. The CLI preserves stdout and
-stderr separately and propagates the remote result without automatic retries.
+Runs exactly one command string without a PTY in OpenSSH BatchMode.
+The CLI forwards redirected stdin and sends EOF for terminal input. It preserves
+stdout and stderr separately and propagates the remote result without automatic retries.
 The operator's human-issued SSH certificate is required; an API token alone
 cannot obtain one. Scripts using an existing certificate are delegated
 operator access.
 
-In Standard mode, preparation, admission, and execution transport failures
-report a diagnostic on stderr and a nonzero exit status to a responsive client.
-Enhanced mode provides this response after complete input collection; cancellation
-during collection may instead close the channel. Once finalization begins for an
+Preparation, admission, and execution transport failures report a diagnostic on
+stderr and a nonzero exit status to a responsive client. Once finalization begins for an
 accepted execution, final SSH response delivery and relay cleanup have a deadline of at most two
 seconds; if the SSH client stops accepting the response, the Hub closes the
 connection. Treat a lost connection as an uncertain remote outcome and inspect
 the execution before retrying. Existing command-capable agents can use the Hub
 fix without an agent upgrade.
 
-### `vey security`
-
-Feature-branch prototype commands:
-
-```text
-vey security request --change FILE|- --reason TEXT --expected-version N [--totp-file FILE|-]
-vey security list [--limit N] [--offset N]
-vey security status [CHANGE_ID]
-vey security approve CHANGE_ID --digest SHA256 [--totp-file FILE|-]
-vey security apply CHANGE_ID --digest SHA256 [--totp-file FILE|-]
-vey security reconcile CHANGE_ID
-vey security secret --kind destination|password [--value-file FILE|-]
-```
-
-`status` without an ID returns policy, readiness, and live capabilities; with an
-ID it returns that exact request, digest, expiry, and votes. `list` is bounded to
-one page (limit 1–100). A request file contains one typed change, not a wrapper;
-every request needs a reason and positive expected policy version. Inspect the
-exact preview and digest before step-up or approval. The baseline is one requester
-and two independent approvers tied to distinct verified people. Admin status does
-not grant security authority.
-
-Mutation requires the selected stored interactive CLI session and fresh
-action-bound TOTP. API tokens cannot perform step-up or protected mutations. Clear
-`VEYPORT_TOKEN` and configured token overrides to select the session. Proofs stay
-in memory. Secret values are write-only, uploaded separately, and represented in
-changes only by immutable references; do not put them in change files, reasons,
-or shell history. See [[Settings]] and [[API Reference]].
-
 ### Not yet supported
 
-A REST-driven `vey terminal` command mirroring the browser's SSE-based terminal stream, `scp`/`sftp`, port forwarding, arbitrary Enhanced stdin, script arguments, and general user/server administration commands are not included. Command evidence covers the submitted command or complete supported script, not all internal shell instructions, dynamically fetched programs, child process actions, or remote output. This is not a sandbox or full host process telemetry.
+Use the browser for the SSE-based terminal. The CLI does not support a REST-driven `vey terminal`, `scp`/`sftp`, port forwarding, or general user and server administration commands.
 
 ## Automation guide
 

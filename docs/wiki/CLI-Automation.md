@@ -29,9 +29,7 @@ resolution; the token cannot create or renew the SSH certificate.
 
 The human operator completes login and TOTP before handing work to an agent.
 Keep API tokens, SSH private keys, passwords, and TOTP codes out of agent
-prompts, logs, remote command strings, and script stdin. Enhanced mode preserves
-the exact submitted command and supported script as evidence; scripts should
-not embed secrets in those inputs.
+prompts, logs, remote command strings, and script stdin.
 
 ```bash
 vey --hub https://hub.example.com login
@@ -134,12 +132,7 @@ maintenance command should follow your normal change and recovery process.
 
 ### Send a script on stdin
 
-In Standard profile, arbitrary redirected stdin can be sent to a command. In
-Enhanced profile, stdin must be empty except for a complete script submitted
-with one of these exact commands: `bash -s`, `/bin/bash -s`, `sh -s`, or
-`/bin/sh -s`. Enhanced mode collects and verifies the whole script before
-starting it. The script limit is 16 MiB and the submission deadline is 120
-seconds. Script arguments and mixed script/data stdin are unsupported.
+The CLI streams redirected stdin to the remote command. For a shell script, pass the script on stdin to `bash -s` or `sh -s`.
 
 Use a quoted heredoc delimiter so the local shell leaves `$REMOTE_NAME` for
 the remote shell:
@@ -155,8 +148,7 @@ REMOTE_SCRIPT
 To insert a local value, expand it explicitly while constructing input, with
 careful validation for the intended data format. Avoid interpolating
 untrusted data into a shell program. For simple values, pass them through a
-fixed script's stdin only in Standard profile; Enhanced mode does not accept
-mixed script and data input.
+fixed script's stdin.
 
 ## Capture results safely
 
@@ -166,8 +158,8 @@ space; in particular, `255` may be a remote exit result or an SSH failure.
 Veyport also uses nonzero CLI exit codes for local/auth/network errors. A lost
 connection or timeout can therefore leave the remote outcome unknown. Do not
 blindly retry commands with side effects. First inspect the node or the
-execution record (`vey audit export` or the Hub's execution detail, if your
-role permits it) and reconcile the operation's state.
+execution record under **Audit Logs** if your role permits it. Reconcile the
+operation's state before retrying.
 
 The remote command is limited to 32 KiB and must be valid UTF-8 without NUL
 bytes. `--json` controls JSON rendering for CLI-generated payloads and errors; it
@@ -229,20 +221,12 @@ execution timeout is independent of the caller timeout.
 Choose a caller timeout that allows the expected operation to finish, and
 reconcile unknown outcomes before retrying.
 
-## Standard and Enhanced evidence
+## Command history
 
-Standard command execution needs no external evidence service. It records
-local audit metadata and streams arbitrary stdin through the command channel.
-
-Enhanced execution requires its configured receipt and encrypted archive
-services. Admission preserves the exact command string or the complete
-supported stdin script before launch. For scripts, Enhanced collects input
-until EOF, enforces the byte and time limits above, then verifies and admits
-the captured script before execution. Other Enhanced commands must receive
-empty stdin. Execution evidence can include the command or script hashes and
-execution lifecycle details, but it does not include remote stdout/stderr,
-every shell instruction, downloaded program, or child process. Command
-execution is not a sandbox and is not full host process telemetry.
+The Hub records local execution metadata including a hash of the submitted
+command string. For a script sent to `bash -s`, the hash identifies the command
+`bash -s`. It cannot identify the script sent on stdin. The Hub excludes stdin
+and remote output from execution history.
 
 ## Recovery and retry guidance
 

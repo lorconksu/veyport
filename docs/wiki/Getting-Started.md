@@ -37,11 +37,9 @@ docker compose up -d
 
 The Hub listens on port `8081` for the web UI and REST API, and on port `9090` for agent gRPC connections. If you are exposing agents over TLS or through a reverse proxy, follow [[Deployment]] and [[Proxy Configuration]] for the correct `9443` external gRPC setup.
 
-The Standard profile needs only the Hub, its SQLite data volume, and connected
-agents; no external audit service is required. Enhanced command evidence is an
-optional prototype and needs its separately qualified receipt and encrypted
-archive services. Do not enable it by supplying an arbitrary archive URL. See
-[[Architecture]] for the prototype's guarantees and limits. The currently
+Standard audit uses the Hub's SQLite database. If you are upgrading an existing
+installation, check [[Deployment]] for compatibility before replacing the Hub.
+See [[Architecture]] for the command execution boundary. The currently
 published command-passthrough prototype is Hub `2.0.50-prototype.9` / tag
 `prototype-ssh-passthrough.9`, with CLI and agent prototype 9 artifacts. Older
 CLI prototype 6 builds are also compatible with the Hub. These prototype

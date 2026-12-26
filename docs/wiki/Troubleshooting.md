@@ -262,18 +262,16 @@ starts OpenSSH in BatchMode. It does not ask for a terminal password or open an
 interactive shell. Check that the target agent advertises execution support and
 is online.
 
-In Enhanced mode, redirected stdin must be empty unless the command is exactly
-`bash -s`, `/bin/bash -s`, `sh -s`, or `/bin/sh -s`. For a script, send the entire
-finite file on stdin and finish within 120 seconds; the size limit is 16 MiB.
-Partial scripts do not run. A remote result of 255 can be indistinguishable from
+The CLI streams redirected stdin. If a script fails midway, check for partial
+changes on the node. A remote result of 255 can be indistinguishable from
 an SSH transport error, and the client does not retry commands automatically.
 Check the execution detail and evidence state before deciding whether to submit a
 new command. A disconnected client does not prove the remote process did not
 start.
 
-If Standard execution works but Enhanced admission fails, inspect Hub readiness
-and the exact receipt/archive error. An ELK search outage alone does not block a
-healthy archive receipt path; an archive, trust-key, or receipt failure does.
+If an upgrade stops because the Hub detects prior Enhanced audit state, keep
+the previous release and preserve the original database, keys, and security
+state. See [[Deployment]] before attempting any further upgrade.
 
 ---
 

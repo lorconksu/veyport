@@ -12,11 +12,8 @@ authorization; command execution broker; agent operation broker; SQLite.
 Agents initiate outbound gRPC mTLS :9090 connections; logical commands and data
 flow both ways over those streams. Managed nodes expose no inbound Veyport port.
 
-Show Enhanced as optional: a protected command requires an external receipt and
-encrypted archive before it starts; ELK is only a redacted searchable projection.
-Standard works without external services. Evidence covers the submitted command
-or complete supported script, not every internal shell command, fetched program,
-child-process action, or remote output. This is not a sandbox or certification.
+Show command history and audit logs as local SQLite metadata. Do not show
+external audit services or imply that remote output is recorded.
 
 Shell identity callout: local admins inherit agent identity, which is root under
 the standard installer; LDAP users run as their mapped host accounts. Do not show
