@@ -247,8 +247,8 @@ func (s *Server) runShell(sshConn *ssh.ServerConn, ch ssh.Channel, cols, rows ui
 	// Refuse obvious denials before admission. The bridge revalidates the live
 	// grant and policy under the registration lock and before each ordered send.
 	// An authorized LOCAL admin yields an empty user for the agent default.
-	if err := s.securityService().GuardInteractive(user.ID, srv.ID); err != nil {
-		s.refuseShell(ch, user.ID, srv.ID, ip, "enhanced policy requires protected command execution", err.Error())
+	if err := s.cfg.Store.CheckStandardAudit(); err != nil {
+		s.refuseShell(ch, user.ID, srv.ID, ip, "reason=audit_policy_unavailable", err.Error())
 		return
 	}
 	executionUser, err := server.AuthorizeTerminalExecution(s.cfg.Store, user.ID, srv.ID)

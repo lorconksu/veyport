@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wyiu/veyport/hub/internal/authorization"
 	"github.com/wyiu/veyport/hub/internal/connmgr"
 	"github.com/wyiu/veyport/hub/internal/model"
 	"github.com/wyiu/veyport/hub/internal/store"
@@ -44,12 +43,9 @@ func TestDurableTerminalSessionAndPolicyRevocation(t *testing.T) {
 				if err := st.CreateSession(&model.Session{ID: "owning", UserID: "actor", Kind: model.SessionKindWeb, CreatedAt: now, LastSeenAt: now}); err != nil {
 					t.Fatal(err)
 				}
-				marker := filepath.Join(t.TempDir(), "enrollment.json")
+				marker := filepath.Join(filepath.Dir(path), ".veyport-security", "enhanced-enrollment.json")
 				if mutation == "continuity" {
-					if err := os.Chmod(filepath.Dir(marker), 0700); err != nil {
-						t.Fatal(err)
-					}
-					if err := authorization.New(st).ConfigureExecutionPolicy(authorization.TransitionConfig{InstallationID: "test-installation", EnrollmentPath: marker}); err != nil {
+					if err := os.Mkdir(filepath.Dir(marker), 0700); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -73,8 +69,7 @@ func TestDurableTerminalSessionAndPolicyRevocation(t *testing.T) {
 					shells = append(shells, shell)
 					defer ts.Remove("node", kind)
 					if !ts.credentialLive(st, shell) {
-						state, stateErr := st.GetPolicyState()
-						t.Fatalf("healthy fixture denied: state=%+v err=%v validation=%v", state, stateErr, st.ValidateExecutionPolicy(state))
+						t.Fatalf("healthy fixture denied: %v", st.CheckStandardAudit())
 					}
 					ts.DeliverData("node", kind, []byte("PRIVATE_QUEUED_OUTPUT"))
 				}

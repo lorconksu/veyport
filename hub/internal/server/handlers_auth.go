@@ -896,7 +896,7 @@ func (s *Server) updateAuthenticatedPassword(r *http.Request, user *model.User, 
 	if TokenTypeFromContext(r.Context()) == auth.TokenTypeAccess && SessionIDFromContext(r.Context()) == "" {
 		return store.ErrProtectedChange
 	}
-	generation, err := s.store.CompleteApprovedPasswordRecoveryAudited(store.PasswordRecoverySnapshot{UserID: user.ID, PasswordHash: user.PasswordHash, SecurityRevision: user.SecurityRevision, TokenGeneration: user.TokenGeneration}, hash, s.now(), history, s.accountManagementAudit(r, user.ID, user.ID, model.AuditUserPasswordChanged), authority)
+	generation, err := s.store.CompleteBreakGlassPasswordRecovery(store.PasswordRecoverySnapshot{UserID: user.ID, PasswordHash: user.PasswordHash, SecurityRevision: user.SecurityRevision, TokenGeneration: user.TokenGeneration}, hash, s.now(), history, s.accountManagementAudit(r, user.ID, user.ID, model.AuditUserPasswordChanged), authority)
 	if err == nil {
 		user.TokenGeneration = generation
 	}

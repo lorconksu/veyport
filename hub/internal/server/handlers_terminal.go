@@ -93,7 +93,7 @@ func (s *Server) handleCreateTerminalSession(w http.ResponseWriter, r *http.Requ
 			return "", ErrTerminalNotAuthorized
 		}
 
-		if err := s.securityService().GuardInteractive(userID, serverID); err != nil {
+		if err := s.store.CheckStandardAudit(); err != nil {
 			return "", err
 		}
 		runAs, err := AuthorizeTerminalExecution(s.store, userID, serverID)
@@ -470,7 +470,7 @@ func AuthorizeTerminalExecution(st *store.Store, userID, serverID string) (strin
 // AuthorizeTerminalExecution: it maps each authorization outcome to the status
 // code and message the web terminal expects.
 func (s *Server) resolveTerminalExecutionUser(w http.ResponseWriter, r *http.Request, serverID string) (string, bool) {
-	if err := authorization.New(s.store).GuardInteractive(UserIDFromContext(r.Context()), serverID); err != nil {
+	if err := s.store.CheckStandardAudit(); err != nil {
 		respondError(w, http.StatusForbidden, err.Error())
 		return "", false
 	}
@@ -523,7 +523,7 @@ func ldapExecutionUsername(user *model.User) string {
 
 func (s *Server) requireTerminalSession(w http.ResponseWriter, r *http.Request, serverID, sessionID string) (grpcserver.TerminalSessionInfo, bool) {
 	if r.Method != "DELETE" {
-		if err := s.securityService().GuardInteractive(UserIDFromContext(r.Context()), serverID); err != nil {
+		if err := s.store.CheckStandardAudit(); err != nil {
 			respondError(w, http.StatusForbidden, err.Error())
 			return grpcserver.TerminalSessionInfo{}, false
 		}
@@ -615,7 +615,7 @@ func (s *Server) openInteractiveTerminal(w http.ResponseWriter, r *http.Request,
 }
 
 func respondTerminalSendError(w http.ResponseWriter, err error, fallback string) {
-	if errors.Is(err, grpcserver.ErrInteractiveSessionClosed) || errors.Is(err, authorization.ErrInteractive) || errors.Is(err, authorization.ErrTransition) || errors.Is(err, authorization.ErrRecovery) || errors.Is(err, ErrTerminalNotAuthorized) || errors.Is(err, ErrTerminalNoAssignment) || errors.Is(err, ErrTerminalNoExecUser) {
+	if errors.Is(err, grpcserver.ErrInteractiveSessionClosed) || errors.Is(err, store.ErrPolicyIntegrity) || errors.Is(err, ErrTerminalNotAuthorized) || errors.Is(err, ErrTerminalNoAssignment) || errors.Is(err, ErrTerminalNoExecUser) {
 		respondError(w, http.StatusForbidden, "terminal authorization changed")
 		return
 	}

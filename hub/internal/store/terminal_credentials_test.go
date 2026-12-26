@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/wyiu/veyport/hub/internal/lockout"
 	"github.com/wyiu/veyport/hub/internal/model"
 	"modernc.org/sqlite"
 )
@@ -57,43 +56,6 @@ func TestTerminalSessionExpiryDuringFinalRead(t *testing.T) {
 	installDelayedSessionRead(t, s, "terminal_session_read_delay", 120*time.Millisecond)
 	if s.TerminalSessionLive(context.Background(), "sid", "actor", expires.Add(-60*time.Millisecond)) {
 		t.Fatal("terminal authority that expired during its final read was accepted")
-	}
-}
-
-func TestStepupSessionExpiryDuringFinalRead(t *testing.T) {
-	s, expires := expiringSessionStore(t)
-	now := expires.Add(-60 * time.Millisecond)
-	digest := strings.Repeat("a", 64)
-	proof, err := s.IssueStepup("actor", "sid", "security.apply", digest, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	installDelayedSessionRead(t, s, "governance_session_read_delay", 120*time.Millisecond)
-	if err := s.ConsumeStepup(proof, "actor", "sid", "security.apply", digest, now); err == nil {
-		t.Fatal("step-up proof was consumed after its owning session expired")
-	}
-}
-
-func TestStepupSessionExpiryDuringPolicyRead(t *testing.T) {
-	s, expires := expiringSessionStore(t)
-	now := expires.Add(-60 * time.Millisecond)
-	digest := strings.Repeat("b", 64)
-	proof, err := s.IssueStepup("actor", "sid", "security.approve", digest, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	consumeErr := s.withImmediateTxAt(now, func(ctx context.Context, conn *sql.Conn, txNow time.Time) error {
-		return consumeStepupWithPolicy(ctx, conn, proof, "actor", "sid", "security.approve", digest, txNow, func() lockout.Policy {
-			time.Sleep(120 * time.Millisecond)
-			return lockout.Defaults()
-		})
-	})
-	if consumeErr == nil {
-		t.Fatal("step-up proof was consumed after its owning session expired during policy reads")
-	}
-	var consumed bool
-	if err := s.DB().QueryRow("SELECT consumed_at IS NOT NULL FROM stepup_proofs WHERE hash=?", SecurityDigest([]byte(proof))).Scan(&consumed); err != nil || consumed {
-		t.Fatalf("expired session consumed step-up proof: consumed=%t err=%v", consumed, err)
 	}
 }
 

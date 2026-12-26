@@ -100,7 +100,7 @@ func (s *Server) bridge(ch ssh.Channel, p bridgeParams) {
 		if err != nil || live.SSHCredentialGeneration != p.credentialGeneration || !live.TOTPEnabled || live.TOTPSecret == nil {
 			return "", errors.New("SSH credential revoked; run vey ssh-cert after signing in again")
 		}
-		if err := s.securityService().GuardInteractive(p.userID, p.serverID); err != nil {
+		if err := s.cfg.Store.CheckStandardAudit(); err != nil {
 			return "", err
 		}
 		return server.AuthorizeTerminalExecution(s.cfg.Store, p.userID, p.serverID)

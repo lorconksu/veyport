@@ -72,7 +72,7 @@ func (s *Store) TerminalAuthorizationLive(ctx context.Context, user, server, exe
 		}
 		return "", nil
 	})
-	if account.IsDormant(in, time.Now(), policy.DormantDays) || !s.terminalPolicyLive(ctx, conn, user, server) {
+	if account.IsDormant(in, time.Now(), policy.DormantDays) || s.checkStandardAudit(ctx, conn) != nil {
 		return false
 	}
 	if !ssh && len(owningSession) > 0 && !terminalSessionLive(ctx, conn, owningSession[0], user, time.Now()) {

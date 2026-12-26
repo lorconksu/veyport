@@ -15,7 +15,7 @@ func TestVersionReturnsBeforeDatabaseOrRuntimeConfiguration(t *testing.T) {
 	args, flags, output := os.Args, flag.CommandLine, os.Stdout
 	defer func() { os.Args, flag.CommandLine, os.Stdout = args, flags, output }()
 	db := filepath.Join(t.TempDir(), "must-not-be-created.db")
-	os.Args = []string{"veyport", "--version", "--db", db, "--audit-runtime-config", "/missing/private/config"}
+	os.Args = []string{"veyport", "--version", "--db", db, "--security-state-dir", "/missing/private/dir"}
 	flag.CommandLine = flag.NewFlagSet("veyport", flag.ContinueOnError)
 	reader, writer, err := os.Pipe()
 	if err != nil {

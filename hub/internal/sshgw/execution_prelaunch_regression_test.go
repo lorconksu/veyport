@@ -36,12 +36,11 @@ func TestStandardExecutionChecksLiveAuthorityAfterDispatchAudit(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			policy, err := f.srv.securityService().PolicyForExecution(testUserID, testServerID)
-			if err != nil || policy.Enhanced {
+			if err := f.store.CheckStandardAudit(); err != nil {
 				t.Fatal("fixture did not admit Standard execution:", err)
 			}
 			const command = "synthetic submission"
-			p := execParams{user: u, policy: policy, bridgeParams: bridgeParams{serverID: testServerID, serverName: testServerName, userID: testUserID, username: testUsername}}
+			p := execParams{user: u, bridgeParams: bridgeParams{serverID: testServerID, serverName: testServerName, userID: testUserID, username: testUsername}}
 			p.session, err = executions.Register(testServerID, "standard-prelaunch", testUserID, "", []byte(command))
 			if err != nil {
 				t.Fatal(err)
@@ -82,4 +81,13 @@ func TestStandardExecutionChecksLiveAuthorityAfterDispatchAudit(t *testing.T) {
 			}
 		})
 	}
+}
+
+func admissionDispatchCount(t *testing.T, s *Server, id string) int {
+	t.Helper()
+	var count int
+	if err := s.cfg.Store.DB().QueryRow("SELECT COUNT(*) FROM execution_dispatches WHERE execution_id=?", id).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	return count
 }

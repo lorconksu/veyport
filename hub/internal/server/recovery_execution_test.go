@@ -7,13 +7,14 @@ import (
 	"time"
 
 	"github.com/pquerna/otp/totp"
+	"github.com/wyiu/veyport/hub/internal/auth"
 	"github.com/wyiu/veyport/hub/internal/model"
 	"github.com/wyiu/veyport/hub/internal/sshconfig"
-	"github.com/wyiu/veyport/hub/internal/testaudit"
+	"github.com/wyiu/veyport/hub/internal/store"
 	"github.com/wyiu/veyport/hub/internal/userca"
 )
 
-func recoveryCommandLogin(t *testing.T, s *Server, target *model.User, password string, clock *testaudit.Clock) model.AuthResponse {
+func recoveryCommandLogin(t *testing.T, s *Server, target *model.User, password string, clock *testClock) model.AuthResponse {
 	t.Helper()
 	stage := securityCall(s, "POST", "/api/auth/login", "", mustMarshal(t, model.LoginRequest{Username: target.Username, Password: password}))
 	if stage.Code != http.StatusAccepted {
@@ -21,7 +22,7 @@ func recoveryCommandLogin(t *testing.T, s *Server, target *model.User, password 
 	}
 	var login model.LoginResponse
 	decodeResult(t, stage.Body.Bytes(), &login)
-	code, err := totp.GenerateCode(*target.TOTPSecret, clock.Now())
+	code, err := totp.GenerateCode(*target.TOTPSecret, clock.now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,10 +43,10 @@ func recoveryCommandLogin(t *testing.T, s *Server, target *model.User, password 
 	return signed
 }
 
-func TestApprovedPasswordRecoveryBlocksCertificateAndExistingCommandAuthorityUntilCompletion(t *testing.T) {
+func TestTemporaryPasswordRecoveryBlocksCertificateAndExistingCommandAuthorityUntilCompletion(t *testing.T) {
 	s, target := recoveryServer(t)
-	clock := testaudit.NewClock()
-	s.SetClock(clock.Now)
+	clock := &testClock{t: s.now()}
+	s.SetClock(clock.now)
 	var err error
 	s.userCA, err = userca.InitUserCA(s.store, s.storageKey)
 	if err != nil {
@@ -56,7 +57,7 @@ func TestApprovedPasswordRecoveryBlocksCertificateAndExistingCommandAuthorityUnt
 		t.Fatal(err)
 	}
 	s.sshConfig = sshconfig.Load(s.store, "")
-	const node = "approved-recovery-command-node"
+	const node = "temporary-recovery-command-node"
 	if err := s.store.CreateServer(&model.Server{ID: node, Name: node, Status: "online", Labels: "{}"}); err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +70,7 @@ func TestApprovedPasswordRecoveryBlocksCertificateAndExistingCommandAuthorityUnt
 	var certificate model.SSHCertificateResponse
 	decodeResult(t, issued.Body.Bytes(), &certificate)
 	existing := parseSSHCertFromResponse(t, certificate.Certificate)
-	if existing.ValidBefore <= uint64(clock.Now().Unix()) {
+	if existing.ValidBefore <= uint64(clock.now().Unix()) {
 		t.Fatal("pre-recovery certificate was not live")
 	}
 	if _, err := AuthorizeTerminalExecution(s.store, target.ID, node); err != nil {
@@ -77,13 +78,13 @@ func TestApprovedPasswordRecoveryBlocksCertificateAndExistingCommandAuthorityUnt
 	}
 
 	temporary, replacement := "SyntheticCommandTemp@1234", "SyntheticCommandReplacement@1234"
-	installApprovedTemporaryPassword(t, s, temporary)
+	installTemporaryPassword(t, s, temporary)
 	if _, err := AuthorizeTerminalExecution(s.store, target.ID, node); !errors.Is(err, ErrTerminalNotAuthorized) {
 		t.Errorf("existing certificate/command authorization allowed unfinished recovery: %v", err)
 	}
 	signed := recoveryCommandLogin(t, s, target, temporary, clock)
 	if signed.AccessToken == "" {
-		t.Fatal("approved temporary credential did not issue a recovery challenge")
+		t.Fatal("temporary credential did not issue a recovery challenge")
 	}
 	denied := postSSHCert(t, s.routes(), signed.AccessToken, map[string]string{"public_key": publicKey})
 	if denied.Code != http.StatusForbidden {
@@ -95,12 +96,12 @@ func TestApprovedPasswordRecoveryBlocksCertificateAndExistingCommandAuthorityUnt
 
 	completed := securityCall(s, "POST", "/api/auth/password/recovery", signed.AccessToken, mustMarshal(t, map[string]string{"new_password": replacement}))
 	if completed.Code != http.StatusOK {
-		t.Fatalf("approved password completion status=%d", completed.Code)
+		t.Fatalf("temporary password completion status=%d", completed.Code)
 	}
-	clock.Advance(30 * time.Second)
+	clock.advance(30 * time.Second)
 	signed = recoveryCommandLogin(t, s, target, replacement, clock)
 	if signed.User.MustChangePassword {
-		t.Fatal("completed approved recovery remained pending")
+		t.Fatal("completed recovery remained pending")
 	}
 	if _, err := AuthorizeTerminalExecution(s.store, target.ID, node); err != nil {
 		t.Fatalf("completed recovery did not restore existing command rights: %v", err)
@@ -143,5 +144,30 @@ func TestMandatoryPasswordChangeBlocksEveryExecutionPrincipalKind(t *testing.T) 
 				t.Fatalf("completion failed to restore ordinary role/assignment authority: %v", err)
 			}
 		})
+	}
+}
+
+func recoveryServer(t *testing.T) (*Server, *model.User) {
+	t.Helper()
+	s := testServer(t)
+	setHistoryDepthOne(t, s)
+	user, _, _, _ := quickSecurityUser(t, s, "recovery-target", model.RoleAdmin)
+	return s, user
+}
+
+func installTemporaryPassword(t *testing.T, s *Server, password string) {
+	t.Helper()
+	target, err := s.store.GetUserByID("recovery-target")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := s.now()
+	_, err = s.store.ResetLocalPassword(store.PasswordResetTarget{UserID: target.ID, ExpectedGeneration: target.TokenGeneration}, store.TemporaryPasswordCredential{Hash: hash, ExpiresAt: now.Add(24 * time.Hour)}, now, 1, model.AuditEntry{ID: "test-reset", Action: model.AuditUserPasswordReset})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

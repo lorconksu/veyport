@@ -12,15 +12,12 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"sync/atomic"
 	"syscall"
 	"time"
 
 	"golang.org/x/crypto/ssh"
 
 	hub "github.com/wyiu/veyport/hub"
-	"github.com/wyiu/veyport/hub/internal/auditruntime"
-	"github.com/wyiu/veyport/hub/internal/authorization"
 	"github.com/wyiu/veyport/hub/internal/ca"
 	"github.com/wyiu/veyport/hub/internal/connmgr"
 	"github.com/wyiu/veyport/hub/internal/grpcserver"
@@ -30,7 +27,6 @@ import (
 	"github.com/wyiu/veyport/hub/internal/sshgw"
 	"github.com/wyiu/veyport/hub/internal/store"
 	"github.com/wyiu/veyport/hub/internal/userca"
-	"github.com/wyiu/veyport/proto/protectedinput"
 )
 
 const legacyDBName = "aerodocs.db"
@@ -58,14 +54,14 @@ func runServer() error {
 	grpcExternalAddr := flag.String("grpc-external-addr", "", "external gRPC address for agent install commands (e.g. hub.example.com:9443)")
 	agentBinDir := flag.String("agent-bin-dir", "./bin", "directory containing agent binaries")
 	sshAddr := flag.String("ssh-addr", sshconfig.DefaultAddr, "SSH gateway listen address")
-	securityStateDir := flag.String("security-state-dir", "", "private persistent security state directory (default beside database)")
-	auditRuntimePath := flag.String("audit-runtime-config", "", "private operator-pinned audit runtime configuration (optional in Standard)")
-	executionSpoolDir := flag.String("execution-spool-dir", "", "private pre-provisioned encrypted filesystem directory for protected execution input")
+	securityStateDir := flag.String("security-state-dir", "", "existing legacy security state directory to check for prior enrollment (default beside database)")
 	applicationDomain := flag.String("application-domain", "", "exact application hostname namespace (e.g. apps.yiucloud.com)")
 	applicationControlDenyAuthorities := flag.String("application-control-deny-authorities", "", "CSV of additional protected Hub host:port authorities (published/private control mappings)")
 	applicationPortalOrigin := flag.String("application-portal-origin", "", "fixed HTTPS portal origin for application login")
 	showVersion := flag.Bool("version", false, "print version and exit")
-	flag.Parse()
+	if err := flag.CommandLine.Parse(os.Args[1:]); err != nil {
+		return err
+	}
 	if *showVersion {
 		fmt.Println(server.Version)
 		return nil
@@ -78,19 +74,11 @@ func runServer() error {
 		return err
 	}
 
-	st, err := store.New(*dbPath)
+	st, err := store.NewWithSecurityStateDir(*dbPath, *securityStateDir)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
 	defer st.Close()
-	if *securityStateDir == "" {
-		*securityStateDir = filepath.Join(filepath.Dir(*dbPath), ".veyport-security")
-	}
-	installationID, err := authorization.InitInstallation(*securityStateDir)
-	if err != nil {
-		return fmt.Errorf("initialize durable security state: %w", err)
-	}
-
 	// Effective SSH gateway configuration; consumed by both the REST handlers
 	// (certificate issuance) and the gateway listener below.
 	sshCfg := sshconfig.Load(st, *sshAddr)
@@ -132,66 +120,28 @@ func runServer() error {
 	if err != nil {
 		return fmt.Errorf("initialize agent update reconciliation: %w", err)
 	}
-	transition := authorization.TransitionConfig{InstallationID: installationID, EnrollmentPath: filepath.Join(*securityStateDir, "enhanced-enrollment.json")}
-	var auditRuntime *auditruntime.Runtime
-	var protectedExecution *sshgw.ProtectedExecutionConfig
-	var gatewayState atomic.Pointer[sshgw.Server]
-	if *auditRuntimePath != "" {
-		var spool protectedinput.Store
-		manager, spoolErr := protectedinput.New(*executionSpoolDir)
-		if spoolErr != nil {
-			log.Printf("Protected execution unavailable: encrypted input storage is not ready")
-		} else {
-			spool = manager
-		}
-		auditRuntime, err = auditruntime.Load(*auditRuntimePath, auditruntime.Options{
-			Store: st, Spool: spool,
-			GatewayReady:      func() bool { gateway := gatewayState.Load(); return gateway != nil && gateway.Ready() },
-			SupportsProtected: executionSessions.SupportsProtected,
-			ResolveSecret:     func(ref string) (string, string, error) { return server.ResolveSecuritySecret(st, storageKey, ref) },
-		})
-		if err != nil {
-			return fmt.Errorf("load protected audit runtime: %w", err)
-		}
-		defer auditRuntime.Close()
-		transition.Evidence = auditRuntime.Evidence()
-		protectedExecution = &sshgw.ProtectedExecutionConfig{Spool: spool, ResolveArchive: auditRuntime.ResolveArchive}
-	}
-	var destinationTester server.SecurityDestinationTester
-	var allowedAuditHosts []string
-	var originalAccess server.OriginalAccessConfig
-	if auditRuntime != nil {
-		destinationTester = auditRuntime
-		allowedAuditHosts = auditRuntime.AllowedHosts()
-		originalAccess.ResolveArchive = auditRuntime.ResolveOriginalArchive
-	}
-
 	srv := server.New(server.Config{
-		ApplicationDomain:         *applicationDomain,
-		ApplicationPortalOrigin:   *applicationPortalOrigin,
-		SecurityTransition:        transition,
-		SecurityDestinationTester: destinationTester,
-		SecurityAllowedHosts:      allowedAuditHosts,
-		OriginalAccess:            originalAccess,
-		Addr:                      *addr,
-		Store:                     st,
-		JWTSecret:                 jwtSecret,
-		StorageKey:                storageKey,
-		IsDev:                     *dev,
-		FrontendFS:                &hub.FrontendFS,
-		AgentBinDir:               *agentBinDir,
-		GRPCAddr:                  *grpcAddr,
-		GRPCExternalAddr:          *grpcExternalAddr,
-		GRPCCACertSHA256:          grpcCAPin,
-		ConnMgr:                   cm,
-		Pending:                   pending,
-		LogSessions:               logSessions,
-		TerminalSessions:          terminalSessions,
-		AgentUpdates:              agentUpdates,
-		Notifier:                  notifier,
-		UserCA:                    userCA,
-		SSHHostKey:                hostKey,
-		SSHConfig:                 sshCfg,
+		ApplicationDomain:       *applicationDomain,
+		ApplicationPortalOrigin: *applicationPortalOrigin,
+		Addr:                    *addr,
+		Store:                   st,
+		JWTSecret:               jwtSecret,
+		StorageKey:              storageKey,
+		IsDev:                   *dev,
+		FrontendFS:              &hub.FrontendFS,
+		AgentBinDir:             *agentBinDir,
+		GRPCAddr:                *grpcAddr,
+		GRPCExternalAddr:        *grpcExternalAddr,
+		GRPCCACertSHA256:        grpcCAPin,
+		ConnMgr:                 cm,
+		Pending:                 pending,
+		LogSessions:             logSessions,
+		TerminalSessions:        terminalSessions,
+		AgentUpdates:            agentUpdates,
+		Notifier:                notifier,
+		UserCA:                  userCA,
+		SSHHostKey:              hostKey,
+		SSHConfig:               sshCfg,
 	})
 
 	// Extract hostname from external gRPC address for TLS SAN
@@ -229,19 +179,16 @@ func runServer() error {
 	// the gateway presents, and an SSH session must land in the same terminal
 	// registry the web terminal uses.
 	sshSrv := sshgw.New(sshgw.Config{
-		SecurityTransition: authorization.TransitionConfig{InstallationID: transition.InstallationID, EnrollmentPath: transition.EnrollmentPath},
-		ProtectedExecution: protectedExecution,
-		Store:              st,
-		UserCA:             userCA,
-		HostKey:            hostKey,
-		Terminals:          terminalSessions,
-		ConnMgr:            cm,
-		Pending:            pending,
-		Executions:         executionSessions,
-		Addr:               sshCfg.Addr,
-		Enabled:            sshCfg.Enabled,
+		Store:      st,
+		UserCA:     userCA,
+		HostKey:    hostKey,
+		Terminals:  terminalSessions,
+		ConnMgr:    cm,
+		Pending:    pending,
+		Executions: executionSessions,
+		Addr:       sshCfg.Addr,
+		Enabled:    sshCfg.Enabled,
 	})
-	gatewayState.Store(sshSrv)
 
 	// Wire the gRPC handler into the HTTP server so the re-enroll approve
 	// endpoint can call ReleaseKEK without a global or import cycle.

@@ -2,6 +2,7 @@ package sshgw
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -26,7 +27,6 @@ type execParams struct {
 	user      *model.User
 	metadata  *model.Execution
 	session   *grpcserver.ExecutionSession
-	policy    model.ExecutionPolicy
 	transport io.Closer
 }
 
@@ -52,11 +52,10 @@ func (s *Server) authorizeExec(conn *ssh.ServerConn) (execParams, error) {
 	if err != nil {
 		return execParams{}, errors.New(authorizationMessage(err))
 	}
-	policy, err := s.securityService().PolicyForExecution(user.ID, node.ID)
-	if err != nil {
+	if err := s.cfg.Store.CheckStandardAudit(); err != nil {
 		return execParams{}, err
 	}
-	return execParams{policy: policy, bridgeParams: bridgeParams{serverID: node.ID, serverName: node.Name, userID: user.ID, credentialGeneration: user.SSHCredentialGeneration, username: username, executionUser: runAs, remoteIP: remoteHost(conn.RemoteAddr())}, user: user}, nil
+	return execParams{bridgeParams: bridgeParams{serverID: node.ID, serverName: node.Name, userID: user.ID, credentialGeneration: user.SSHCredentialGeneration, username: username, executionUser: runAs, remoteIP: remoteHost(conn.RemoteAddr())}, user: user}, nil
 }
 
 // Request success means submission acceptance. No preparation, remote process
@@ -73,26 +72,13 @@ func (s *Server) startExec(conn *ssh.ServerConn, ch ssh.Channel, req *ssh.Reques
 	}
 	st.started, st.exec = true, true
 	p, err := s.authorizeExec(conn)
-	if err == nil && !p.policy.Enhanced && (s.cfg.Executions == nil || !s.cfg.Executions.Supports(p.serverID)) {
+	if err == nil && (s.cfg.Executions == nil || !s.cfg.Executions.Supports(p.serverID)) {
 		err = grpcserver.ErrExecutionUnsupported
 	}
 	if err != nil {
 		replyTo(req, true)
 		s.refuseShell(ch, p.userID, p.serverID, p.remoteIP, "reason=execution_submission_denied", err.Error())
 		return
-	}
-	if p.policy.Enhanced {
-		version, versionErr := s.cfg.Store.GetPolicyVersion(p.policy.Version)
-		if versionErr != nil || s.cfg.Executions == nil || !s.cfg.Executions.SupportsProtected(p.serverID) || s.cfg.ProtectedExecution.Ready(context.Background(), version) != nil {
-			denialErr := s.recordProtectedReadinessDenial(p, payload.Command)
-			replyTo(req, true)
-			if denialErr != nil {
-				s.refuseShell(ch, p.userID, p.serverID, p.remoteIP, "reason=execution_denial_metadata_unavailable", "execution denied; denial evidence is incomplete")
-				return
-			}
-			s.refuseShell(ch, p.userID, p.serverID, p.remoteIP, "reason=protected_execution_unavailable", "enhanced execution and qualified encrypted archive are unavailable")
-			return
-		}
 	}
 	id := uuid.NewString()
 	p.session, err = s.cfg.Executions.Register(p.serverID, id, p.userID, p.executionUser, []byte(payload.Command), grpcserver.WithCredentialGeneration(p.user.SSHCredentialGeneration, true))
@@ -133,35 +119,17 @@ func (s *Server) runExec(ch ssh.Channel, p execParams, command string) {
 	var stdoutWrite, stderrWrite atomic.Int64
 	watchDone := make(chan struct{})
 	go func() { defer close(watchDone); s.watchExecution(ctx, cancel, p, &stdoutWrite, &stderrWrite) }()
-	var input *protectedSubmission
-	var submissionErr error
-	if p.policy.Enhanced {
-		input, submissionErr = s.collectProtectedInput(ctx, ch, p, command)
-		if input != nil && input.file != nil {
-			defer input.file.Close()
-		}
-	}
-	var result *pb.ExecutionResult
-	var err error
-	if submissionErr != nil {
-		err = submissionErr
-	} else {
-		result, err = s.execute(ctx, ch, p, command, input, &stdoutWrite, &stderrWrite, relays)
-	}
+	result, err := s.execute(ctx, ch, p, command, &stdoutWrite, &stderrWrite, relays)
 	if err != nil {
 		reason := p.session.Reason()
 		if reason == "" {
 			reason = err.Error()
 		}
 		state := "admission_failed"
-		if p.policy.Enhanced && !p.session.StartAttempted() {
-			_ = s.cfg.Store.MarkExecutionAdmissionUnused(p.session.ID)
-		}
 		if p.metadata.State == "dispatching" || p.metadata.State == "running" {
 			state = "outcome_unknown"
 			if !p.session.StartAttempted() {
 				state = "launch_failed"
-				_ = s.cfg.Store.MarkExecutionAdmissionUnused(p.session.ID)
 			}
 		}
 		state = executionFailureDisposition(ctx, p.session.Done, reason, state)
@@ -197,23 +165,14 @@ func (s *Server) cancelPreparedExecution(p execParams) {
 	_ = s.cfg.ConnMgr.SendToAgentContext(ctx, p.serverID, &pb.HubMessage{Payload: &pb.HubMessage_ExecutionCancel{ExecutionCancel: &pb.ExecutionCancel{Binding: binding, Reason: "hub cancelled execution"}}})
 }
 
-func (s *Server) execute(ctx context.Context, ch ssh.Channel, p execParams, command string, input *protectedSubmission, stdoutWrite, stderrWrite *atomic.Int64, relays *executionIO) (*pb.ExecutionResult, error) {
+func (s *Server) execute(ctx context.Context, ch ssh.Channel, p execParams, command string, stdoutWrite, stderrWrite *atomic.Int64, relays *executionIO) (*pb.ExecutionResult, error) {
 	prepareCtx, prepareCancel := context.WithTimeout(ctx, grpcserver.ExecutionAttachTimeout)
 	defer prepareCancel()
 	limits := grpcserver.DefaultExecutionLimits()
-	if p.policy.RuntimeSeconds > 0 && p.policy.RuntimeSeconds < 3600 {
-		limits.RuntimeSeconds = uint32(p.policy.RuntimeSeconds)
-	}
-	var scriptHash []byte
-	var scriptLength uint64
-	if input != nil {
-		scriptHash = input.hash
-		scriptLength = input.length
-	}
-	if err := p.session.Configure(p.policy.Enhanced, scriptHash, scriptLength, limits); err != nil {
+	if err := p.session.Configure(limits); err != nil {
 		return nil, err
 	}
-	if err := s.cfg.ConnMgr.SendToAgentContext(prepareCtx, p.serverID, &pb.HubMessage{Payload: &pb.HubMessage_ExecutionPrepare{ExecutionPrepare: &pb.ExecutionPrepare{ExecutionId: p.session.ID, NodeId: p.serverID, RunAsUser: p.executionUser, Command: command, Limits: limits, Enhanced: p.policy.Enhanced, ScriptSha256: scriptHash, ScriptLength: scriptLength}}}); err != nil {
+	if err := s.cfg.ConnMgr.SendToAgentContext(prepareCtx, p.serverID, &pb.HubMessage{Payload: &pb.HubMessage_ExecutionPrepare{ExecutionPrepare: &pb.ExecutionPrepare{ExecutionId: p.session.ID, NodeId: p.serverID, RunAsUser: p.executionUser, Command: command, Limits: limits}}}); err != nil {
 		return nil, err
 	}
 	prepared, err := p.session.WaitPrepared(prepareCtx)
@@ -244,44 +203,14 @@ func (s *Server) execute(ctx context.Context, ch ssh.Channel, p execParams, comm
 	if err = s.recheckExecutionPolicy(p); err != nil {
 		return nil, err
 	}
-	var receiptToken []byte
-	var receiptExpiry int64
-	var beforeStart func() error
-	if p.policy.Enhanced {
-		receipt, expiry, check, admitErr := s.admitProtectedExecution(ctx, p, command, prepared, input)
-		if admitErr != nil {
-			return nil, admitErr
-		}
-		receiptToken = []byte(receipt.Token)
-		receiptExpiry = expiry
-		beforeStart = check
-	} else if err = s.cfg.Store.ClaimExecutionDispatch(p.session.ID, prepared.Binding.PreparationId); err != nil {
+	if err = s.cfg.Store.ClaimExecutionDispatch(p.session.ID, prepared.Binding.PreparationId); err != nil {
 		return nil, err
 	}
 	p.metadata.State = "dispatching"
-	if p.policy.Enhanced {
-		if err = s.queueExecutionEvent(p, "admitted", "admitted"); err != nil {
-			_ = s.cfg.Store.MarkExecutionEvidencePermanent(p.session.ID)
-		}
-		s.wakeEvidenceRecovery()
-	}
 	if err = s.auditExecution(p, model.AuditExecutionDispatched, "dispatching"); err != nil {
 		return nil, err
 	}
-	if p.policy.Enhanced {
-		var reader io.ReadCloser
-		if input.file != nil {
-			reader, err = input.file.Open()
-			if err != nil {
-				return nil, err
-			}
-			defer reader.Close()
-		}
-		err = p.session.DispatchProtected(receiptToken, receiptExpiry, policyLabel(p.policy), reader, beforeStart)
-	} else {
-		err = p.session.DispatchChecked(func() error { return s.recheckExecutionPolicy(p) })
-	}
-	if err != nil {
+	if err = p.session.DispatchChecked(func() error { return s.recheckExecutionPolicy(p) }); err != nil {
 		return nil, err
 	}
 	relays.all.Add(3)
@@ -289,9 +218,7 @@ func (s *Server) execute(ctx context.Context, ch ssh.Channel, p execParams, comm
 	outputDone := make(chan struct{}, 2)
 	go func() {
 		defer relays.all.Done()
-		if !p.policy.Enhanced {
-			s.forwardExecutionInput(ctx, ch, p)
-		}
+		s.forwardExecutionInput(ctx, ch, p)
 	}()
 	go func() {
 		defer relays.all.Done()
@@ -319,11 +246,6 @@ func (s *Server) execute(ctx context.Context, ch ssh.Channel, p execParams, comm
 			p.metadata.State = "running"
 			if err = s.cfg.Store.MarkExecutionRunning(p.session.ID); err != nil {
 				p.session.Cancel("execution state could not be recorded")
-			} else if p.policy.Enhanced {
-				if err = s.queueExecutionEvent(p, "running", "running"); err != nil {
-					_ = s.cfg.Store.MarkExecutionEvidencePermanent(p.session.ID)
-				}
-				s.wakeEvidenceRecovery()
 			}
 		case <-p.session.Done:
 			err = errors.New(p.session.Reason())
@@ -473,7 +395,29 @@ func (s *Server) watchExecution(ctx context.Context, cancel context.CancelFunc, 
 	}
 }
 
+func (s *Server) newExecutionMetadata(p execParams, id, command string) (*model.Execution, error) {
+	hash := sha256.Sum256([]byte(command))
+	e := &model.Execution{ID: id, ActorID: p.userID, ActorName: p.username, ActorProvider: string(p.user.AuthProvider), ActorSubject: p.user.ExternalID, NodeID: p.serverID, NodeName: p.serverName, RequestedUser: p.executionUser, CommandSHA256: hex.EncodeToString(hash[:]), CommandLength: len(command), PolicyVersion: "1"}
+	var err error
+	e.ActorPersonID, err = s.cfg.Store.PersonForUser(p.userID)
+	return e, err
+}
+
+func (s *Server) recheckExecutionPolicy(p execParams) error {
+	if err := s.recheckExecution(p); err != nil {
+		return err
+	}
+	person, err := s.cfg.Store.PersonForUser(p.userID)
+	if err != nil || person != p.metadata.ActorPersonID {
+		return errors.New("execution actor identity changed")
+	}
+	return nil
+}
+
 func (s *Server) recheckExecution(p execParams) error {
+	if err := s.cfg.Store.CheckStandardAudit(); err != nil {
+		return err
+	}
 	current, err := s.cfg.Store.GetUserByID(p.userID)
 	if err != nil || executionCredentialsChanged(p.user, current) {
 		return errors.New("execution actor credential revoked")
@@ -524,14 +468,6 @@ func (s *Server) finishExec(ch ssh.Channel, p execParams, state string, code uin
 	storeErr := s.cfg.Store.FinishExecution(p.session.ID, state, observedExit, signal, reason)
 	auditErr := s.auditExecution(p, model.AuditExecutionFinished, state)
 	var messages []string
-	if p.policy.Enhanced {
-		if err := s.queueExecutionLifecycle(p); err != nil {
-			_ = s.cfg.Store.MarkExecutionEvidencePermanent(p.session.ID)
-			messages = append(messages, "external completion evidence is permanently incomplete")
-		} else {
-			s.wakeEvidenceRecovery()
-		}
-	}
 	if reason == "completion metadata unconfirmed" {
 		_ = s.cfg.Store.MarkExecutionEvidenceIncomplete(p.session.ID)
 	}

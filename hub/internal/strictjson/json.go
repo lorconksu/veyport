@@ -1,14 +1,17 @@
-package auditrecord
+package strictjson
 
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"reflect"
 	"strings"
 	"time"
 	"unicode/utf8"
 )
+
+var ErrSchema = errors.New("invalid JSON schema")
 
 // Decode rejects duplicates at every nesting level, unknown and case-aliased
 // fields, trailing values, excessive depth, invalid UTF-8 and oversized input.

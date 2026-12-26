@@ -4,14 +4,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wyiu/veyport/hub/internal/authorization"
 	pb "github.com/wyiu/veyport/proto/veyport/v1"
 )
 
 func TestBridgeRevalidatesPolicyBeforeRegistration(t *testing.T) {
 	f := newFixture(t, nil)
 	f.connectAgent()
-	if err := authorization.New(f.store).GuardInteractive(testUserID, testServerID); err != nil {
+	if err := f.store.CheckStandardAudit(); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.store.RequirePolicyRecovery(); err != nil {

@@ -5,13 +5,12 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/wyiu/veyport/hub/internal/auditrecord"
 	"github.com/wyiu/veyport/hub/internal/model"
 	"github.com/wyiu/veyport/hub/internal/store"
 )
 
 func persistenceExecution(id string) *model.Execution {
-	return &model.Execution{ID: id, ActorID: "synthetic-actor", ActorName: "synthetic-actor", NodeID: "synthetic-node", NodeName: "synthetic-node", CommandSHA256: auditrecord.Hash([]byte("private synthetic command")), CommandLength: 25}
+	return &model.Execution{ID: id, ActorID: "synthetic-actor", ActorName: "synthetic-actor", NodeID: "synthetic-node", NodeName: "synthetic-node", CommandSHA256: store.SecurityDigest([]byte("private synthetic command")), CommandLength: 25}
 }
 
 func persistencePreparation() model.ExecutionPreparation {
@@ -43,9 +42,9 @@ func TestExecutionJournalFailuresRollbackStateAndSingleDispatchClaim(t *testing.
 	t.Cleanup(func() { s.Close() })
 	e := persistenceExecution("atomic-process")
 	failEvent := func() {
-		originalExec(t, s, `CREATE TRIGGER execution_event_fault BEFORE INSERT ON execution_events BEGIN SELECT RAISE(ABORT,'synthetic journal unavailable'); END`)
+		managementExec(t, s, `CREATE TRIGGER execution_event_fault BEFORE INSERT ON execution_events BEGIN SELECT RAISE(ABORT,'synthetic journal unavailable'); END`)
 	}
-	repair := func() { originalExec(t, s, "DROP TRIGGER execution_event_fault") }
+	repair := func() { managementExec(t, s, "DROP TRIGGER execution_event_fault") }
 	failEvent()
 	if err = s.CreateExecution(e); err == nil {
 		t.Fatal("missing submitted journal was reported durable")
@@ -66,12 +65,12 @@ func TestExecutionJournalFailuresRollbackStateAndSingleDispatchClaim(t *testing.
 	if err = s.PrepareExecution(e.ID, persistencePreparation()); err != nil {
 		t.Fatal(err)
 	}
-	originalExec(t, s, `CREATE TRIGGER dispatch_claim_fault BEFORE INSERT ON execution_dispatches BEGIN SELECT RAISE(ABORT,'synthetic claim unavailable'); END`)
+	managementExec(t, s, `CREATE TRIGGER dispatch_claim_fault BEFORE INSERT ON execution_dispatches BEGIN SELECT RAISE(ABORT,'synthetic claim unavailable'); END`)
 	if err = s.ClaimExecutionDispatch(e.ID, "synthetic-preparation"); err == nil {
 		t.Fatal("failed durable claim allowed dispatch")
 	}
 	assertPersistenceState(t, s, e.ID, "prepared", 2, 0)
-	originalExec(t, s, "DROP TRIGGER dispatch_claim_fault")
+	managementExec(t, s, "DROP TRIGGER dispatch_claim_fault")
 	failEvent()
 	if err = s.ClaimExecutionDispatch(e.ID, "synthetic-preparation"); err == nil {
 		t.Fatal("dispatch journal failure left a usable claim")
@@ -101,12 +100,12 @@ func TestExecutionJournalFailuresRollbackStateAndSingleDispatchClaim(t *testing.
 	}
 	assertPersistenceState(t, s, e.ID, "running", 4, 1)
 	repair()
-	originalExec(t, s, `CREATE TRIGGER restart_state_fault BEFORE UPDATE ON executions WHEN NEW.reason='hub restarted' BEGIN SELECT RAISE(ABORT,'synthetic restart write unavailable'); END`)
+	managementExec(t, s, `CREATE TRIGGER restart_state_fault BEFORE UPDATE ON executions WHEN NEW.reason='hub restarted' BEGIN SELECT RAISE(ABORT,'synthetic restart write unavailable'); END`)
 	if err = s.ReconcileExecutions(); err == nil {
 		t.Fatal("failed restart metadata write was reported reconciled")
 	}
 	assertPersistenceState(t, s, e.ID, "running", 4, 1)
-	originalExec(t, s, "DROP TRIGGER restart_state_fault")
+	managementExec(t, s, "DROP TRIGGER restart_state_fault")
 	if err = s.ReconcileExecutions(); err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +153,7 @@ func TestExecutionCorruptPreparationDoesNotInventAnIdentity(t *testing.T) {
 	if err := s.PrepareExecution(e.ID, model.ExecutionPreparation{}); err == nil {
 		t.Fatal("absent preparation identity was persisted")
 	}
-	originalExec(t, s, "UPDATE executions SET preparation='invalid JSON' WHERE id=?", e.ID)
+	managementExec(t, s, "UPDATE executions SET preparation='invalid JSON' WHERE id=?", e.ID)
 	if got, err := s.GetExecution(e.ID); err == nil || got != nil {
 		t.Fatal("corrupt metadata yielded an apparent root identity")
 	}

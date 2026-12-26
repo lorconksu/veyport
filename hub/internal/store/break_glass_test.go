@@ -157,7 +157,7 @@ func TestBreakGlassResetProtectedLocalAndLDAPBoundary(t *testing.T) {
 						t.Fatal(err)
 					}
 					after = mustGetUser(t, f.s, "target")
-					_, err := f.s.CompleteApprovedPasswordRecoveryAudited(store.PasswordRecoverySnapshot{UserID: after.ID, PasswordHash: after.PasswordHash, SecurityRevision: after.SecurityRevision, TokenGeneration: after.TokenGeneration}, "permanent", f.now, 1, f.entry)
+					_, err := f.s.CompleteBreakGlassPasswordRecovery(store.PasswordRecoverySnapshot{UserID: after.ID, PasswordHash: after.PasswordHash, SecurityRevision: after.SecurityRevision, TokenGeneration: after.TokenGeneration}, "permanent", f.now, 1, f.entry)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -229,8 +229,8 @@ func TestBreakGlassRevokedMFAGrantCannotBeRevivedByApprovedPasswordCompletion(t 
 	managementExec(t, f.s, `INSERT INTO security_changes(id,revision,requester_id,requester_person,requester_generation,expected_version,digest,reason,payload,state,created_at,expires_at,result_ref) VALUES('approved',1,'actor','actor',0,1,?,'test','{}','applied',0,9999999999,'result')`, strings.Repeat("0", 64))
 	managementExec(t, f.s, `INSERT INTO security_password_recoveries VALUES('target','approved','temporary')`)
 	u = mustGetUser(t, f.s, u.ID)
-	if _, err := f.s.CompleteApprovedPasswordRecoveryAudited(store.PasswordRecoverySnapshot{UserID: u.ID, PasswordHash: u.PasswordHash, SecurityRevision: u.SecurityRevision, TokenGeneration: u.TokenGeneration}, "permanent", f.now, 1, f.entry); err != nil {
-		t.Fatal(err)
+	if _, err := f.s.CompleteBreakGlassPasswordRecovery(store.PasswordRecoverySnapshot{UserID: u.ID, PasswordHash: u.PasswordHash, SecurityRevision: u.SecurityRevision, TokenGeneration: u.TokenGeneration}, "permanent", f.now, 1, f.entry); !errors.Is(err, store.ErrProtectedChange) {
+		t.Fatalf("legacy approval restored a revoked password grant: %v", err)
 	}
 	u = mustGetUser(t, f.s, u.ID)
 	secret := "must-not-install"
