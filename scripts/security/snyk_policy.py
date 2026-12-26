@@ -29,7 +29,10 @@ PROJECTS = ('hub/go.mod', 'agent/go.mod', 'cli/go.mod', 'proto/go.mod',
             'infra/application-access/fixture/go.mod', 'web/package.json', 'tests/e2e/package.json')
 MANIFESTS = (*PROJECTS, *(p.replace('go.mod', 'go.sum') for p in PROJECTS if p.endswith('go.mod')),
              'web/package-lock.json', 'tests/e2e/package-lock.json')
-GO_VERSION = '1.26.11'
+GO_VERSION = '1.26.12'
+# Historical diagnostics accept only their original toolchains. Active scans
+# and protected-merge evidence must match the exact current controller pin.
+VERSION_PATTERNS = {**trial.VERSION_PATTERNS, 'go': re.escape('go' + GO_VERSION)}
 HIGH_LICENSES = frozenset({'AGPL-1.0', 'AGPL-3.0', 'CPOL-1.02', 'GPL-2.0', 'GPL-3.0', 'SimPL-2.0'})
 SEVERITIES = ('low', 'medium', 'high', 'critical')
 COUNTS = ('dependency_count', 'vulnerability_path_records', 'license_path_records',
@@ -181,7 +184,7 @@ def public_summary(state, evaluated=None):
         recorded_versions = {}
     versions = {key: value if type(value := recorded_versions.get(key)) is str
                 and re.fullmatch(pattern, value) else 'unavailable'
-                for key, pattern in trial.VERSION_PATTERNS.items()}
+                for key, pattern in VERSION_PATTERNS.items()}
     sha = lambda key: value if type(value := state.get(key)) is str and re.fullmatch('[0-9a-f]{40}', value) else 'unavailable'
     candidates = evaluated.get('projects', []) if type(evaluated) is dict else state.get('projects', [])
     if type(candidates) is not list:
@@ -564,7 +567,7 @@ def prepare(args, raw):
         if name == 'go':
             match = re.fullmatch(r'go version (go[\d.]+) linux/amd64', value)
             value = match[1] if match else 'unavailable'
-        state['versions'][name] = value if code == 0 and re.fullmatch(trial.VERSION_PATTERNS[name], value) else 'unavailable'
+        state['versions'][name] = value if code == 0 and re.fullmatch(VERSION_PATTERNS[name], value) else 'unavailable'
     unchanged = verify_revisions(args) == hashes
     state.update(preparation_exit_codes=codes, manifests_unchanged=unchanged,
                  preparation_complete=all(code == 0 for code in codes) and unchanged
@@ -650,7 +653,7 @@ def evaluate_result(args, raw):
                 and state.get('source_sha') == args.sha and state.get('control_sha') == args.control_sha
                 and type(state.get('versions')) is dict
                 and all(type(state['versions'].get(key)) is str and re.fullmatch(pattern, state['versions'][key])
-                        for key, pattern in trial.VERSION_PATTERNS.items())
+                        for key, pattern in VERSION_PATTERNS.items())
                 and state['versions']['go'] == 'go' + GO_VERSION
                 and verify_revisions(args) == state.get('manifest_hashes')
                 and type(state.get('projects')) is list and len(state['projects']) == len(PROJECTS)

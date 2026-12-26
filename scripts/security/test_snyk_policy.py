@@ -229,7 +229,7 @@ class PolicyTests(unittest.TestCase):
         subprocess.run(['git', 'init', '-q', str(root)], check=True)
         for name in self.policy.MANIFESTS:
             path = root / name; path.parent.mkdir(parents=True, exist_ok=True)
-            content = ('module example.test/module\n\ngo 1.26.11\n' if name.endswith('go.mod') else
+            content = ('module example.test/module\n\ngo 1.26.12\n' if name.endswith('go.mod') else
                        '{"lockfileVersion":3,"packages":{}}\n' if name.endswith('package-lock.json') else
                        '{}\n' if name.endswith('package.json') else '')
             path.write_text(content)
@@ -281,13 +281,13 @@ class PolicyTests(unittest.TestCase):
                 elif change == 'python': (root / 'requirements.txt').write_text('unsafe\n')
                 elif change == 'npmrc': (root / '.npmrc').write_text('onload-script=unsafe\n')
                 elif change == 'generated-link': (root/'web/node_modules').symlink_to('/tmp', target_is_directory=True)
-                elif change == 'toolchain': (root / 'hub/go.mod').write_text('module x\ngo 1.26.11\ntoolchain go1.99\n')
+                elif change == 'toolchain': (root / 'hub/go.mod').write_text('module x\ngo 1.26.12\ntoolchain go1.99\n')
                 if change == 'none': self.assertEqual(set(self.policy.validate_source(root, sha)), set(self.policy.MANIFESTS))
                 else:
                     with self.assertRaises(ValueError): self.policy.validate_source(root, sha)
 
     def test_untrusted_paths_and_external_replacements_rejected_even_when_committed(self):
-        for name, content in [('hub/go.mod', 'module x\ngo 1.26.11\nreplace x => /tmp\n'),
+        for name, content in [('hub/go.mod', 'module x\ngo 1.26.12\nreplace x => /tmp\n'),
                               ('web/package.json', '{"dependencies":{"x":"file:/tmp"}}'),
                               ('web/package-lock.json', '{"lockfileVersion":3,"packages":{"node_modules/x":{"resolved":"git+https://example.invalid/x"}}}'),
                               ('.npmrc', 'registry=https://example.invalid'),
@@ -320,7 +320,7 @@ class PolicyTests(unittest.TestCase):
             with self.subTest(directive=directive), tempfile.TemporaryDirectory() as directory:
                 source = Path(directory)
                 self.make_source(source)
-                (source / 'hub/go.mod').write_text('module example.test/module\n\ngo 1.26.11\n\n' + directive + '\n')
+                (source / 'hub/go.mod').write_text('module example.test/module\n\ngo 1.26.12\n\n' + directive + '\n')
                 subprocess.run(['git', '-C', str(source), 'add', '.'], check=True)
                 subprocess.run(['git', '-C', str(source), '-c', 'user.name=Synthetic', '-c',
                                 'user.email=synthetic@example.invalid', 'commit', '-qm', 'replacement fixture'], check=True)
@@ -354,6 +354,16 @@ class PolicyTests(unittest.TestCase):
                 side_effect=AssertionError('scanner started')):
             with self.assertRaises(ValueError): self.policy.scan(args, Path('/unneeded'))
 
+    def test_active_go_version_is_independent_of_historical_trial(self):
+        active = self.policy.VERSION_PATTERNS['go']
+        historical = self.policy.trial.VERSION_PATTERNS['go']
+        current = 'go' + self.policy.GO_VERSION
+        self.assertIsNotNone(re.fullmatch(active, current))
+        self.assertIsNone(re.fullmatch(historical, current))
+        self.assertIsNotNone(re.fullmatch(historical, 'go1.26.11'))
+        for other in ('go1.26.11', 'go1.26.13', current.replace('.', 'x')):
+            self.assertIsNone(re.fullmatch(active, other))
+
     def test_prepare_records_seven_targets_and_has_private_version_workspace(self):
         for failure in [None, 'dependency', 'version', 'drift']:
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory, \
@@ -365,7 +375,7 @@ class PolicyTests(unittest.TestCase):
                                      scanner=root/'scanner', public_root=Path(public_directory))
                 args.scanner.write_text('synthetic scanner bytes')
                 hashes=self.policy.validate_source(source, sha)
-                versions={'snyk':'1.2.3', 'go':'go version go1.26.11 linux/amd64', 'node':'v25.2.0',
+                versions={'snyk':'1.2.3', 'go':'go version go1.26.12 linux/amd64', 'node':'v25.2.0',
                           'npm':'11.6.2', 'python':'Python 3.12.13', 'age':'v1.2.1'}
                 seen=[]
                 def capture(command, cwd, prefix, timeout, env=None):
@@ -643,7 +653,7 @@ class PolicyTests(unittest.TestCase):
                     self.assertEqual(re.search(r'branches: \[(.*)\]', triggers)[1], ref)
                 self.assertNotIn('pull_request', workflow)
                 self.assertNotIn('continue-on-error', workflow)
-                self.assertIn('go-version: 1.26.11', workflow)
+                self.assertIn('go-version: 1.26.12', workflow)
                 self.assertNotIn('go-version-file:', workflow)
                 permissions = re.findall(r'^ *permissions:\n((?: +[^\n]+\n)+)', workflow, re.M)
                 self.assertEqual(workflow.count('permissions:'), 1)
@@ -763,7 +773,7 @@ class LicenseControlTests(unittest.TestCase):
             scanner=scanner, sha='a'*40, control_sha='b'*40, public_root=root/'unused')
         state = {'source_sha': args.sha, 'control_sha': args.control_sha, 'preparation_complete': True,
             'manifests_unchanged': True, 'manifest_hashes': {'fixture': 'unchanged'}, 'projects': [],
-            'versions': {'snyk': '1.1308.4', 'go': 'go1.26.11', 'node': 'v25.2.0',
+            'versions': {'snyk': '1.1308.4', 'go': 'go1.26.12', 'node': 'v25.2.0',
                          'npm': '11.6.2', 'python': 'Python 3.12.13', 'age': 'v1.2.1'}}
         self.policy.initialize_controls(args, raw, state)
         self.policy.trial.write_json(raw/'state.json', state)

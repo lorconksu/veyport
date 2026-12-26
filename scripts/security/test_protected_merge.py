@@ -172,7 +172,7 @@ class ProtectedMergeTests(unittest.TestCase):
              'packageManager': 'gomodules' if project.endswith('go.mod') else 'npm' if project.endswith('package.json') else 'pip'},
             0, project)} for project in policy.PROJECTS]
         state = {'source_sha': HEAD, 'control_sha': CONTROL, 'preparation_complete': True,
-                 'manifests_unchanged': True, 'versions': {'snyk': '1.1308.3', 'go': 'go1.26.11',
+                 'manifests_unchanged': True, 'versions': {'snyk': '1.1308.3', 'go': 'go1.26.12',
                  'node': 'v25.2.0', 'npm': '11.0.0', 'python': 'Python 3.12.9', 'age': 'v1.2.0'}}
         summary = policy.public_summary(state, {'projects': rows, 'license_controls': {'status': 'verified'}})
         raw, cipher = json.dumps(summary).encode(), b'age-encryption.org/v1\nsynthetic-ciphertext'

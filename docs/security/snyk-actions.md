@@ -26,7 +26,7 @@ Python runs the controller, but the active policy has no Python application targ
 
 Resolver coverage is limited to Linux/amd64, default build tags and CGO disabled. It does not prove dependency coverage for other platforms, build tags or CGO-only paths. CGO disabling avoids compiler execution while resolving source; it differs from the diagnostic trial default and needs comparison during live qualification.
 
-The workflow pins Go 1.26.11, Node major 25, and Python minor 3.12. Node/Python patch versions and all scanner/tool versions are recorded privately and allowlisted in the summary. Unsupported source directives fail; source files never choose a setup-action toolchain. Every run downloads the latest stable official standalone Snyk CLI through the existing bootstrap, verifies its version-specific SHA-256 and actual version, and rechecks the binary against its bootstrap record before use. This is same-origin HTTPS checksum verification, not an independent signature.
+The workflow pins Go 1.26.12, Node major 25, and Python minor 3.12. Node/Python patch versions and all scanner/tool versions are recorded privately and allowlisted in the summary. Unsupported source directives fail; source files never choose a setup-action toolchain. Every run downloads the latest stable official standalone Snyk CLI through the existing bootstrap, verifies its version-specific SHA-256 and actual version, and rechecks the binary against its bootstrap record before use. This is same-origin HTTPS checksum verification, not an independent signature.
 
 ## Temporary hosted qualification harness
 
