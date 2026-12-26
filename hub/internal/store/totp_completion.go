@@ -53,7 +53,7 @@ func (s *Store) CompleteTOTPSetup(snapshot *model.User, encryptedSecret, newHash
 				if err != ErrProtectedChange {
 					return err
 				}
-				passwordDeadline, err = s.completeApprovedPasswordRecoveryConn(ctx, conn, PasswordRecoverySnapshot{UserID: live.ID, PasswordHash: live.PasswordHash, SecurityRevision: live.SecurityRevision, TokenGeneration: live.TokenGeneration}, newHash, now, history, &passwordAudit)
+				passwordDeadline, err = s.completeBreakGlassPasswordRecoveryConn(ctx, conn, PasswordRecoverySnapshot{UserID: live.ID, PasswordHash: live.PasswordHash, SecurityRevision: live.SecurityRevision, TokenGeneration: live.TokenGeneration}, newHash, now, history, passwordAudit)
 				if err != nil {
 					return err
 				}

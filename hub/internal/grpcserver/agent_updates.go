@@ -29,7 +29,7 @@ import (
 
 const MaxAgentArtifactBytes int64 = 128 << 20
 
-var ErrAgentUpdateDenied = errors.New("agent updates require a live interactive administrator session and an installation that has never enrolled governance")
+var ErrAgentUpdateDenied = errors.New("agent updates require a live interactive administrator session and a verified Standard audit policy")
 
 type updateCapability struct {
 	connection *connmgr.AgentConn
@@ -125,11 +125,7 @@ func (u *AgentUpdates) authorize(actor, sid, node string) error {
 	if err := u.authorizeAdmin(actor, sid); err != nil {
 		return err
 	}
-	enrolled, err := u.store.GovernanceEnrolled()
-	if err != nil || enrolled {
-		return ErrAgentUpdateDenied
-	}
-	if err = authorization.New(u.store).GuardInteractive(actor, node); err != nil {
+	if err := u.store.CheckStandardAudit(); err != nil {
 		return ErrAgentUpdateDenied
 	}
 	srv, err := u.store.GetServerByID(node)

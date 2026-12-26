@@ -456,7 +456,7 @@ jobs:
       - name: Run smoke tests
         run: bash tests/smoke/smoke_test.sh
         env:
-          BUILD_ARGS: "--build-arg NODE_IMAGE=node:25-slim --build-arg GO_IMAGE=golang:1.26.11-bookworm"
+          BUILD_ARGS: "--build-arg NODE_IMAGE=node:25-slim --build-arg GO_IMAGE=golang:1.26.12-bookworm"
 
   e2e:
     needs: test
@@ -492,7 +492,7 @@ jobs:
 
       - name: Build Docker image
         # The enrolled agent must report a valid version on the control stream.
-        run: docker build --build-arg NODE_IMAGE=node:25-slim --build-arg GO_IMAGE=golang:1.26.11-bookworm --build-arg VERSION=0.0.0-e2e -t veyport-e2e:test .
+        run: docker build --build-arg NODE_IMAGE=node:25-slim --build-arg GO_IMAGE=golang:1.26.12-bookworm --build-arg VERSION=0.0.0-e2e -t veyport-e2e:test .
 
       - name: Run E2E tests
         run: cd tests/e2e && E2E_IMAGE=veyport-e2e:test npx playwright test

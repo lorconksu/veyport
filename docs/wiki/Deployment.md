@@ -602,7 +602,7 @@ docker exec veyport /app/veyport admin reset-totp --username <username> --db /da
 ./bin/veyport admin reset-totp --username <username> --db /var/lib/veyport/veyport.db
 ```
 
-For local accounts, including protected security principals, this atomically clears
+For local accounts this atomically clears
 TOTP, installs an expiring temporary password, preserves completed initial setup,
 and records a system audit event. It retains the outgoing permanent password using
 the configured password history count; repeated resets replace the temporary
@@ -615,9 +615,7 @@ Any storage failure rolls back the entire reset. LDAP accounts are refused;
 directory passwords must be recovered in the directory.
 
 The user must enroll TOTP and choose a fresh permanent password on their next
-login, before the temporary password expires. Protected local accounts receive
-authority limited to completing this recovery; ordinary protected-account changes
-still require governance approval.
+login, before the temporary password expires.
 
 **If the database is locked (bare-metal only):**
 
@@ -679,6 +677,22 @@ systemctl restart veyport
 ---
 
 ## Updating / Redeploying
+
+> **Check audit compatibility before replacing the Hub.** This version supports
+> Standard audit only. If the installation ever enrolled in Enhanced audit
+> or has a pending enrollment, stay on the previous release. This also applies
+> to installations that later returned to Standard. Preserve consistent backups
+> of the database, configuration, security state, keys, and archived records.
+> Keep the prior binaries or image available. The Hub refuses incompatible state and cannot automatically
+> downgrade an enrolled installation. Do not delete policy rows, enrollment
+> markers, or configuration to bypass the check.
+>
+> If you previously supplied `--security-state-dir`, keep that option and mount
+> the original private directory with its `installation-id` file before
+> starting the Hub. Keep the volume mounted while the Hub runs. The directory
+> and file must be accessible only to their owner (normally `0700` and `0600`).
+> The Hub refuses a missing or empty mountpoint and does not recreate the ID.
+> New Standard installations can omit this option.
 
 ### Update the CLI and enrolled agents
 
@@ -827,13 +841,6 @@ new execution protocol before testing command mode. Legacy agents must retain
 interactive compatibility; do not replace unrelated production agents solely to
 exercise the prototype. The project owner controls staging deployment and release.
 
-Enhanced audit is optional. Standard Hub operation requires no receipt, archive,
-key service, or ELK service. Enabling Enhanced requires the separately qualified
-receipt/archive services and fixed trust configuration; do not point a candidate
-destination at an arbitrary user-supplied endpoint. The repository's isolated
-lab runbooks under `infra/audit-lab/` describe its private test topology and are
-not general production deployment instructions.
-
 ### Bare-metal
 
 1. Build the new binary from source (`make build`)
@@ -961,9 +968,7 @@ requires an eligible account, the current administrator role or LDAP terminal
 grant and exact root (`/`) assignment for that server, an existing server, and
 the execution username captured at shell creation. Browser shells also require
 that their captured owning session still exists, belongs to that account, has
-well-formed timestamps, and remains within its absolute and idle limits. Both
-transports recheck current policy coverage and local policy continuity; recovery
-state, covered Enhanced execution, and unavailable decisions close the shell.
+well-formed timestamps, and remains within its absolute and idle limits.
 This detects role downgrades,
 permission removal, directory authorization changes, and `veyport admin reset-totp`
 changes made by a separate process. A failed read closes the shell locally;
@@ -985,10 +990,7 @@ closing its whole retained SSH connection, including other channels. Further
 agent output and client input are refused. Account disable, MFA removal, and password reset
 atomically advance both browser and SSH credential generations. Re-enabling an
 account never restores its pre-disable SSH certificates. SSH admission and revalidation also
-require enrolled MFA. Governed password-reset and mfa-reset apply/reconcile
-immediately close registrations with revoked credential generations. Replaying an
-already applied recovery preserves shells authenticated after recovery completed;
-durable generation checks still clean up stale registrations after a crash.
+require enrolled MFA.
 
 The terminal registry permits at most 256 interactive shells across the Hub,
 with the existing eight-per-node limit. At most 256 credential watchers may be
@@ -1005,8 +1007,7 @@ Temporary-password rotation and TOTP enrollment now commit together with
 recovery-grant consumption, credential revocation, password history, setup state
 and success audits. A storage failure preserves the temporary password and
 recovery grant; retry with a fresh authenticator code before recovery expires.
-A governance change that revokes an MFA recovery grant requires a fresh approved
-MFA reset; a subsequent password reset cannot restore the revoked grant.
+A password reset cannot restore a revoked MFA recovery grant.
 
 Password changes capture the signed token generation, expiry, owning session,
 and account/MFA snapshot before reading the request body. The immediate write
@@ -1043,5 +1044,4 @@ future account IDs permanently, including after deletion. Recreating a username
 creates a different identity. Certificates lacking the identity extension are
 refused, including on retained connections and exec channels; after upgrading,
 users must sign in with MFA and run `vey ssh-cert` again. The CA and gateway host
-keys remain stable. Migration 036 also invalidates outstanding step-up proofs
-that predate credential-generation binding; obtain a fresh action-bound proof.
+keys remain stable.

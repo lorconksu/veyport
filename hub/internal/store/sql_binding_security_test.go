@@ -1,13 +1,17 @@
 package store_test
 
 import (
-	"github.com/wyiu/veyport/hub/internal/model"
 	"testing"
+
+	"github.com/wyiu/veyport/hub/internal/model"
 )
 
 func TestExecutionFiltersTreatSQLSyntaxAsData(t *testing.T) {
 	s := testStore(t)
-	e := protectedExecution(t, s, "sonar-execution")
+	e := persistenceExecution("sonar-execution")
+	if err := s.CreateExecution(e); err != nil {
+		t.Fatal(err)
+	}
 	if items, total, err := s.ListExecutions(model.ExecutionFilter{Limit: 10}); err != nil || total != 1 || len(items) != 1 {
 		t.Fatalf("baseline: %v %d %d", err, total, len(items))
 	}
@@ -22,11 +26,5 @@ func TestExecutionFiltersTreatSQLSyntaxAsData(t *testing.T) {
 	}
 	if err := s.FinishExecution(e.ID, "admission_failed", nil, "", ""); err != nil {
 		t.Fatal(err)
-	}
-	for _, limit := range []int{-1, 0, 1, 1000000} {
-		items, err := s.UnqueuedEnhancedExecutions(limit)
-		if err != nil || len(items) != 1 || items[0].ID != e.ID {
-			t.Fatalf("fixed columns/bound limit: %d %v %+v", limit, err, items)
-		}
 	}
 }

@@ -70,6 +70,7 @@ function installAuditMocks({
         offset: Number(params.get('offset') ?? offset),
       }
     }
+    if (path.startsWith('/executions?')) return { executions: [], total: 0, limit: 50, offset: 0 }
     if (path === '/audit-users') return { users: mockUsers }
     if (path === '/audit-logs/health') return mockHealth
     if (path === '/audit-logs/settings') return mockSettings
@@ -104,6 +105,17 @@ describe('AuditLogsPage', () => {
   it('renders page heading', async () => {
     renderPage()
     expect(await screen.findByText('Audit Logs')).toBeInTheDocument()
+  })
+
+  it('loads command history alongside the local log and keeps its filters independent', async () => {
+    renderPage()
+    expect(await screen.findByText('No execution records match these filters.')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Node ID'), { target: { value: 'node-1' } })
+    await waitFor(() => expect(mockApiFetch).toHaveBeenCalledWith(
+      '/executions?limit=50&offset=0&node_id=node-1', expect.objectContaining({ cache: 'no-store' }),
+    ))
+    expect(mockApiFetch.mock.calls.filter(([path]) => path.startsWith('/audit-logs?'))).toHaveLength(1)
+    expect(screen.getByText('web-prod-1')).toBeInTheDocument()
   })
 
   it('shows loading state', () => {

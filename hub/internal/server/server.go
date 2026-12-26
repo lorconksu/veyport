@@ -19,7 +19,6 @@ import (
 
 	"github.com/wyiu/veyport/hub/internal/applicationtransport"
 	"github.com/wyiu/veyport/hub/internal/auth"
-	"github.com/wyiu/veyport/hub/internal/authorization"
 	"github.com/wyiu/veyport/hub/internal/connmgr"
 	"github.com/wyiu/veyport/hub/internal/grpcserver"
 	"github.com/wyiu/veyport/hub/internal/model"
@@ -54,38 +53,33 @@ type Server struct {
 	applicationStreams          *applicationConnections
 	applicationRevocations      *applicationRevocations
 
-	originalAccess            OriginalAccessConfig
-	originalRecovery          *originalRecovery
-	securityTransition        authorization.TransitionConfig
-	securityDestinationTester SecurityDestinationTester
-	securityAllowedHosts      []string
-	httpServer                *http.Server
-	listener                  net.Listener
-	store                     *store.Store
-	jwtSecret                 string
-	storageKey                string
-	isDev                     bool
-	frontendFS                *embed.FS
-	agentBinDir               string
-	distributionMu            sync.Mutex
-	distributionCache         map[string]distributionCacheEntry
-	grpcAddr                  string
-	grpcExternalAddr          string
-	grpcCACertSHA256          string
-	connMgr                   *connmgr.ConnManager
-	pending                   *grpcserver.PendingRequests
-	logSessions               *grpcserver.LogSessions
-	terminalSessions          *grpcserver.TerminalSessions
-	agentUpdates              *grpcserver.AgentUpdates
-	reEnrollReleaser          ReEnrollReleaser
-	logTailMu                 sync.Mutex
-	logTailSessions           map[string]int
-	totpCache                 *auth.TOTPUsedCodes
-	passwordHashFn            func(string) (string, error)
-	tokenBlacklist            *auth.TokenBlacklist
-	notifier                  *notify.Notifier
-	ldapAuthenticator         LDAPAuthenticator
-	ldapDial                  func(LDAPConfig) (LDAPConnection, error)
+	httpServer        *http.Server
+	listener          net.Listener
+	store             *store.Store
+	jwtSecret         string
+	storageKey        string
+	isDev             bool
+	frontendFS        *embed.FS
+	agentBinDir       string
+	distributionMu    sync.Mutex
+	distributionCache map[string]distributionCacheEntry
+	grpcAddr          string
+	grpcExternalAddr  string
+	grpcCACertSHA256  string
+	connMgr           *connmgr.ConnManager
+	pending           *grpcserver.PendingRequests
+	logSessions       *grpcserver.LogSessions
+	terminalSessions  *grpcserver.TerminalSessions
+	agentUpdates      *grpcserver.AgentUpdates
+	reEnrollReleaser  ReEnrollReleaser
+	logTailMu         sync.Mutex
+	logTailSessions   map[string]int
+	totpCache         *auth.TOTPUsedCodes
+	passwordHashFn    func(string) (string, error)
+	tokenBlacklist    *auth.TokenBlacklist
+	notifier          *notify.Notifier
+	ldapAuthenticator LDAPAuthenticator
+	ldapDial          func(LDAPConfig) (LDAPConnection, error)
 	// SSH gateway material. userCA signs short-lived user certificates,
 	// sshHostKey is the gateway's stable host identity, and sshConfig is the
 	// effective gateway configuration. All three are nil/zero when the gateway
@@ -127,28 +121,24 @@ type Config struct {
 	ApplicationDialer           applicationtransport.Dialer
 	ApplicationMembershipReader ApplicationMembershipReader
 
-	OriginalAccess            OriginalAccessConfig
-	SecurityTransition        authorization.TransitionConfig
-	SecurityDestinationTester SecurityDestinationTester
-	SecurityAllowedHosts      []string
-	Addr                      string
-	Store                     *store.Store
-	JWTSecret                 string
-	StorageKey                string
-	IsDev                     bool
-	FrontendFS                *embed.FS
-	AgentBinDir               string
-	GRPCAddr                  string
-	GRPCExternalAddr          string
-	GRPCCACertSHA256          string
-	ConnMgr                   *connmgr.ConnManager
-	Pending                   *grpcserver.PendingRequests
-	LogSessions               *grpcserver.LogSessions
-	TerminalSessions          *grpcserver.TerminalSessions
-	AgentUpdates              *grpcserver.AgentUpdates
-	ReEnrollReleaser          ReEnrollReleaser
-	Notifier                  *notify.Notifier
-	LDAPAuthenticator         LDAPAuthenticator
+	Addr              string
+	Store             *store.Store
+	JWTSecret         string
+	StorageKey        string
+	IsDev             bool
+	FrontendFS        *embed.FS
+	AgentBinDir       string
+	GRPCAddr          string
+	GRPCExternalAddr  string
+	GRPCCACertSHA256  string
+	ConnMgr           *connmgr.ConnManager
+	Pending           *grpcserver.PendingRequests
+	LogSessions       *grpcserver.LogSessions
+	TerminalSessions  *grpcserver.TerminalSessions
+	AgentUpdates      *grpcserver.AgentUpdates
+	ReEnrollReleaser  ReEnrollReleaser
+	Notifier          *notify.Notifier
+	LDAPAuthenticator LDAPAuthenticator
 	// UserCA, SSHHostKey and SSHConfig wire the SSH gateway. Leave them unset
 	// to run the hub without SSH certificate issuance.
 	UserCA     *userca.UserCA
@@ -180,51 +170,39 @@ func New(cfg Config) *Server {
 		applicationDirectory:        newApplicationDirectoryCache(),
 		applicationStreams:          newApplicationConnections(),
 
-		originalAccess:            cfg.OriginalAccess,
-		securityTransition:        cfg.SecurityTransition,
-		securityDestinationTester: cfg.SecurityDestinationTester,
-		securityAllowedHosts:      append([]string(nil), cfg.SecurityAllowedHosts...),
-		listener:                  cfg.Listener,
-		store:                     cfg.Store,
-		jwtSecret:                 cfg.JWTSecret,
-		storageKey:                storageKey,
-		isDev:                     cfg.IsDev,
-		frontendFS:                cfg.FrontendFS,
-		agentBinDir:               cfg.AgentBinDir,
-		grpcAddr:                  cfg.GRPCAddr,
-		grpcExternalAddr:          cfg.GRPCExternalAddr,
-		grpcCACertSHA256:          cfg.GRPCCACertSHA256,
-		connMgr:                   cfg.ConnMgr,
-		pending:                   cfg.Pending,
-		logSessions:               cfg.LogSessions,
-		terminalSessions:          cfg.TerminalSessions,
-		agentUpdates:              cfg.AgentUpdates,
-		reEnrollReleaser:          cfg.ReEnrollReleaser,
-		logTailSessions:           make(map[string]int),
-		totpCache:                 auth.NewTOTPUsedCodes(),
-		tokenBlacklist:            auth.NewTokenBlacklist(cfg.Store.DB()),
-		notifier:                  cfg.Notifier,
-		ldapAuthenticator:         cfg.LDAPAuthenticator,
-		userCA:                    cfg.UserCA,
-		sshHostKey:                cfg.SSHHostKey,
-		sshConfig:                 cfg.SSHConfig,
-		nowFn:                     func() time.Time { return time.Now().UTC() },
-		passwordHashFn:            auth.HashPassword,
+		listener:          cfg.Listener,
+		store:             cfg.Store,
+		jwtSecret:         cfg.JWTSecret,
+		storageKey:        storageKey,
+		isDev:             cfg.IsDev,
+		frontendFS:        cfg.FrontendFS,
+		agentBinDir:       cfg.AgentBinDir,
+		grpcAddr:          cfg.GRPCAddr,
+		grpcExternalAddr:  cfg.GRPCExternalAddr,
+		grpcCACertSHA256:  cfg.GRPCCACertSHA256,
+		connMgr:           cfg.ConnMgr,
+		pending:           cfg.Pending,
+		logSessions:       cfg.LogSessions,
+		terminalSessions:  cfg.TerminalSessions,
+		agentUpdates:      cfg.AgentUpdates,
+		reEnrollReleaser:  cfg.ReEnrollReleaser,
+		logTailSessions:   make(map[string]int),
+		totpCache:         auth.NewTOTPUsedCodes(),
+		tokenBlacklist:    auth.NewTokenBlacklist(cfg.Store.DB()),
+		notifier:          cfg.Notifier,
+		ldapAuthenticator: cfg.LDAPAuthenticator,
+		userCA:            cfg.UserCA,
+		sshHostKey:        cfg.SSHHostKey,
+		sshConfig:         cfg.SSHConfig,
+		nowFn:             func() time.Time { return time.Now().UTC() },
+		passwordHashFn:    auth.HashPassword,
 	}
 
-	s.securityTransition.ResolveSecret = s.resolveSecuritySecret
-	s.securityTransition.PrepareChange = s.prepareSecurityChange
 	s.installAuditObservers()
 	s.applicationRevocations = newApplicationRevocations(s.now())
 	if _, err := s.retryApplicationRevocationQuarantine(); err != nil {
 		log.Printf("application startup cleanup or session-end auditing needs retry")
 	}
-	startupCtx, startupCancel := context.WithTimeout(context.Background(), 10*time.Second)
-	if err := authorization.New(s.store).Startup(startupCtx, s.securityTransition); err != nil {
-		_ = s.store.RequirePolicyRecovery()
-	}
-	startupCancel()
-
 	mux := s.routes()
 
 	s.httpServer = &http.Server{
@@ -242,7 +220,6 @@ func New(cfg Config) *Server {
 		pruneInterval = time.Minute
 	}
 	s.startSessionPruner(pruneInterval, sessionPruneRetention)
-	s.startOriginalRecovery()
 
 	return s
 }
@@ -296,7 +273,6 @@ func (s *Server) Start() error {
 
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.applicationStreams.closeAll()
-	s.stopOriginalRecovery()
 	s.stopSessionPruner()
 	return s.httpServer.Shutdown(ctx)
 }

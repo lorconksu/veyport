@@ -1,7 +1,6 @@
 package server
 
 import (
-	"crypto/dsa"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
@@ -755,44 +754,16 @@ func TestSSHGatewayPort_Fallbacks(t *testing.T) {
 	}
 }
 
-// TestParseSSHSubjectKey_UnsupportedKeyType covers the branch where the
-// parsed key is a valid, non-certificate authorized_keys entry but of a type
-// this hub refuses as a certificate subject — distinct from
-// TestHandleIssueSSHCertificate_InvalidPublicKey's "unsupported type:
-// certificate" case, which exercises the isCert branch instead. DSA
-// ("ssh-dss") is the one type ssh.ParseAuthorizedKey still parses that isn't
-// in supportedSSHKeyTypes.
-func TestParseSSHSubjectKey_UnsupportedKeyType(t *testing.T) {
-	line := testSSHDSAPublicKey(t)
-
-	_, err := parseSSHSubjectKey(line)
-	if err == nil {
-		t.Fatal("expected an error for an unsupported key type")
+// Current x/crypto/ssh rejects DSA before it reaches the Hub. Check the
+// Hub's allowlist independently so new parser algorithms cannot opt in.
+func TestValidateSSHSubjectKeyType(t *testing.T) {
+	for _, keyType := range []string{"ssh-dss", "ssh-unknown", ssh.CertAlgoED25519v01} {
+		err := validateSSHSubjectKeyType(keyType)
+		if err == nil || !strings.Contains(err.Error(), "unsupported public key type") {
+			t.Errorf("validateSSHSubjectKeyType(%q) = %v, want unsupported key error", keyType, err)
+		}
 	}
-	if !strings.Contains(err.Error(), "unsupported public key type") {
-		t.Fatalf("expected an 'unsupported public key type' error, got %v", err)
+	if err := validateSSHSubjectKeyType(ssh.KeyAlgoED25519); err != nil {
+		t.Fatalf("CLI subject key rejected: %v", err)
 	}
-}
-
-// testSSHDSAPublicKey returns a fresh DSA public key in authorized_keys form.
-// DSA is deprecated (crypto/dsa says so) but still parseable by
-// ssh.ParseAuthorizedKey, which is exactly why it's useful here: it's a real,
-// well-formed key of a type this hub deliberately doesn't support.
-func testSSHDSAPublicKey(t *testing.T) string {
-	t.Helper()
-
-	var params dsa.Parameters
-	if err := dsa.GenerateParameters(&params, rand.Reader, dsa.L1024N160); err != nil {
-		t.Fatalf("generate dsa parameters: %v", err)
-	}
-	var priv dsa.PrivateKey
-	priv.PublicKey.Parameters = params
-	if err := dsa.GenerateKey(&priv, rand.Reader); err != nil {
-		t.Fatalf("generate dsa key: %v", err)
-	}
-	pub, err := ssh.NewPublicKey(&priv.PublicKey)
-	if err != nil {
-		t.Fatalf("wrap dsa public key: %v", err)
-	}
-	return string(ssh.MarshalAuthorizedKey(pub))
 }

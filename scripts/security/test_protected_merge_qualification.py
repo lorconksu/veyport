@@ -60,7 +60,7 @@ def fixture():
 
 def settings_fixture():
     # Use the actual public-safe API response, including signatures and absent restrictions.
-    classic = json.loads((Path(__file__).parent/'fixtures/github-main-protection-2022-11-28.json').read_bytes())
+    classic = _CONTEXT_SUPPORT.classic_after_ruby_retirement()
     env = {'PROTECTED_MERGE_APP_ID': '333', 'PROTECTED_MERGE_INSTALLATION_ID': '444', 'PROTECTED_MERGE_RULESET_ID': '555',
         'PROTECTED_MERGE_MINTED_INSTALLATION_ID': '444', 'PROTECTED_MERGE_APP_SLUG': 'merge-app',
         'PROTECTED_MERGE_APP_CLIENT_ID': 'client', 'PROTECTED_MERGE_QUALIFICATION_RULESET_ID': '666'}
@@ -160,7 +160,7 @@ class QualificationTests(unittest.TestCase):
                         event['inputs']['case'] = 'pending-canary'
                     head = C if binding == 'distinct-head-base' else A if binding == 'pr-head-input' else B
                     values['commits/'+head+'/check-runs?filter=all&per_page=100&page=1'] = {
-                        'total_count': 12, 'check_runs': native_rows(head)}
+                        'total_count': len(q.merge.CHECK_CONTEXTS), 'check_runs': native_rows(head)}
                     state = {'event': event, 'env': env, 'values': values}
                     change_context_fields(self, state, changes)
                     # The real reader sees the selected copy, not the old closure.
@@ -188,7 +188,7 @@ class QualificationTests(unittest.TestCase):
         env.update(GITHUB_JOB='admission', GITHUB_TOKEN='native-token')
         event['inputs']['case'] = 'pending-canary'
         values['commits/'+B+'/check-runs?filter=all&per_page=100&page=1'] = {
-            'total_count': 12, 'check_runs': native_rows(B)}
+            'total_count': len(q.merge.CHECK_CONTEXTS), 'check_runs': native_rows(B)}
         with mock.patch.object(q, 'NativeCanaryClient') as native:
             native.return_value.create.return_value = 144
             result = q.produce_canary(api, event, env)
@@ -411,7 +411,7 @@ class QualificationTests(unittest.TestCase):
                     _, event, env, values = fixture()
                     event['inputs']['case'] = 'wrong-head' if scenario == 'wrong-head' else 'native-merge'
                     env.update(GITHUB_TOKEN='read-token', PROTECTED_MERGE_TOKEN='app-token')
-                    values['commits/'+B+'/check-runs?filter=all&per_page=100&page=1'] = {'total_count': 12,
+                    values['commits/'+B+'/check-runs?filter=all&per_page=100&page=1'] = {'total_count': len(q.merge.CHECK_CONTEXTS),
                         'check_runs': [{'id': i+1, 'name': name, 'head_sha': B, 'status': 'completed', 'conclusion': 'success',
                                        'app': {'id': 57789 if name == 'CodeQL' else 15368}}
                                       for i, name in enumerate(q.merge.CHECK_CONTEXTS)]}

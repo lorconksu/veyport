@@ -1039,10 +1039,10 @@ func TestCertPrincipal_NotACertificate(t *testing.T) {
 	}
 }
 
-// TestCertPrincipal_NoPrincipal covers a certificate with an empty
-// ValidPrincipals entry.
+// x/crypto/ssh rejects absent and empty principals at signing time.
+// A whitespace-only principal still exercises the CLI's rejection path.
 func TestCertPrincipal_NoPrincipal(t *testing.T) {
-	_, certLine := makeTestUserCert(t, "", time.Now().Add(time.Hour))
+	_, certLine := makeTestUserCert(t, "   ", time.Now().Add(time.Hour))
 	if _, err := certPrincipal(certLine); err == nil {
 		t.Fatal("certPrincipal on a certificate with no principal returned nil error")
 	}

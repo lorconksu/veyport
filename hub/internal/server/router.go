@@ -46,21 +46,8 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("PUT /api/auth/avatar", loggingMiddleware(s.authMiddleware(auth.TokenTypeAccess, s.interactiveOnly(http.HandlerFunc(s.handleUpdateAvatar)))))
 	mux.Handle("POST /api/auth/totp/disable", loggingMiddleware(s.authMiddleware(auth.TokenTypeAccess, s.interactiveOnly(s.adminOnly(http.HandlerFunc(s.handleTOTPDisable))))))
 
-	// Independent security governance. All mutations require an interactive session.
-	mux.Handle("GET /api/audit-policy", loggingMiddleware(s.authMiddleware(auth.TokenTypeAccess, http.HandlerFunc(s.handleAuditPolicy))))
-	mux.Handle("POST /api/audit-policy/test", loggingMiddleware(s.authMiddleware(auth.TokenTypeAccess, s.interactiveOnly(http.HandlerFunc(s.handleAuditPolicyTest)))))
-	mux.Handle("POST /api/security/changes/preview", loggingMiddleware(s.authMiddleware(auth.TokenTypeAccess, s.interactiveOnly(http.HandlerFunc(s.handleSecurityPreview)))))
-	mux.Handle("POST /api/security/step-up", loggingMiddleware(totpLimiter.middleware(s.authMiddleware(auth.TokenTypeAccess, s.interactiveOnly(http.HandlerFunc(s.handleSecurityStepup))))))
-	mux.Handle("POST /api/security/secrets", loggingMiddleware(s.authMiddleware(auth.TokenTypeAccess, s.interactiveOnly(http.HandlerFunc(s.handleSecuritySecret)))))
-	mux.Handle("POST /api/security/changes", loggingMiddleware(s.authMiddleware(auth.TokenTypeAccess, s.interactiveOnly(http.HandlerFunc(s.handleSecurityRequest)))))
-	mux.Handle("GET /api/security/changes", loggingMiddleware(s.authMiddleware(auth.TokenTypeAccess, http.HandlerFunc(s.handleSecurityList))))
-	mux.Handle("GET /api/security/principals", loggingMiddleware(s.authMiddleware(auth.TokenTypeAccess, http.HandlerFunc(s.handleSecurityPrincipals))))
-	mux.Handle("GET /api/security/changes/{id}", loggingMiddleware(s.authMiddleware(auth.TokenTypeAccess, http.HandlerFunc(s.handleSecurityGet))))
-	mux.Handle("POST /api/security/changes/{id}/approve", loggingMiddleware(s.authMiddleware(auth.TokenTypeAccess, s.interactiveOnly(http.HandlerFunc(s.handleSecurityApprove)))))
-	mux.Handle("POST /api/security/changes/{id}/apply", loggingMiddleware(s.authMiddleware(auth.TokenTypeAccess, s.interactiveOnly(http.HandlerFunc(s.handleSecurityApply)))))
-
-	mux.Handle("POST /api/security/changes/{id}/reconcile", loggingMiddleware(s.authMiddleware(auth.TokenTypeAccess, s.interactiveOnly(http.HandlerFunc(s.handleSecurityReconcile)))))
-	s.registerOriginalAccessRoutes(mux, totpLimiter)
+	mux.Handle("GET /api/executions", loggingMiddleware(s.authMiddleware(auth.TokenTypeAccess, s.auditAccessOnly(http.HandlerFunc(s.handleExecutionList)))))
+	mux.Handle("GET /api/executions/{id}", loggingMiddleware(s.authMiddleware(auth.TokenTypeAccess, s.auditAccessOnly(http.HandlerFunc(s.handleExecutionDetail)))))
 
 	// Self-service session management (feature 009): a person managing their
 	// own sessions, so an API token — which is not a session — is refused.
@@ -194,6 +181,9 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("GET /install/{a}/{b}/{c}", loggingMiddleware(http.HandlerFunc(s.handleInstall3rdSegmentDispatch)))
 	mux.Handle("GET /install/cli/{os}/{arch}/sha256", loggingMiddleware(http.HandlerFunc(s.handleCLIBinaryChecksum)))
 	mux.Handle("DELETE /api/servers/{id}/self-unregister", loggingMiddleware(http.HandlerFunc(s.handleSelfUnregister)))
+
+	// Unknown API paths must not return the frontend with a successful status.
+	mux.Handle("/api/", http.NotFoundHandler())
 
 	// SPA catch-all — serves embedded frontend, falls back to index.html
 	mux.Handle("/", s.spaHandler())

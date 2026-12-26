@@ -2,31 +2,12 @@
 
 ## What Are Audit Logs?
 
-Veyport keeps local audit metadata for security and operational actions. The
-optional Enhanced command profile adds externally preserved command-intent and
-policy evidence. The two stores have different availability, retention, and
-integrity properties; a local log row alone is not proof of external evidence.
+Veyport stores security and operational events in the Hub's local database.
+The Hub applies configured retention and integrity checks. Preserve regular
+backups separately to protect the log against loss of the Hub host.
 
-The existing local action log uses its configured retention and local integrity
-checks. Enhanced original records are stored by exact immutable object version
-and accompanied by an external receipt. Neither mechanism protects against loss
-of the Hub host, its privileged operator, encryption keys, or the shared lab
-hypervisor. Review [[Architecture]] for the trust boundary.
-
-Policy records are checked against the SHA-256 of their exact stored bytes.
-Command and interactive authorization also verifies local enrollment and the
-exact approved change before selecting Standard or Enhanced scope. Corrupted or
-inconsistent policy state cannot supply a Standard fallback, and an approved
-return to Standard keeps its security governance. Startup and recovery check the
-latest external anchor; normal approved Standard access does not require the
-archive to remain online.
-
-The audit log is visible to principals with **audit.read**, including admins,
-auditors, and original-readers. Before governance enrollment, Standard admins can
-also manage retention and threshold settings. Once enrolled, these settings
-require a protected request and two independent approvals, including after an
-approved return to Standard. Audit readers can review, export, filter, and flag
-events without gaining settings authority.
+Admins and auditors with **audit.read** can review, export, filter, and flag
+events. Administrators manage retention and detection thresholds.
 
 ---
 
@@ -78,42 +59,21 @@ The audit log displays entries in pages. Use the navigation controls at the bott
 
 The log is sorted with the most recent entries first. Filters are preserved as you navigate between pages.
 
-## Execution investigation and original access
+## Execution investigation
 
-The feature-branch **Executions** view is separate from the general local action
-log. It lists redacted execution metadata and lets authorized investigators filter
-by actor, node, prepared OS username, policy version, process state, and evidence
-state. Details distinguish the Veyport actor from the resolved OS identity. A
-missing preparation is shown as unavailable; UID `0` is shown as root only when
-the agent actually prepared UID `0`.
+The **Execution investigation** panel on **Audit Logs** lists command history.
+Filter by actor, node, prepared OS username, policy version, process state, or
+evidence state. The Veyport actor can differ from the operating system account.
+If preparation failed, the OS identity is unavailable. A prepared UID of
+`0` indicates root.
 
-Process outcome and evidence state are separate. For example, an execution may
-have an exit result while completion evidence is still unconfirmed. Pending
-reconciliation is not reported as success, and missing receipts do not imply a
-successful command. ELK, when configured, contains redacted searchable projections;
-its indexing acknowledgement is not an execution receipt. Search projection
-lag does not remove an already preserved archive record.
-
-Ordinary list/detail responses omit raw command/script bytes, remote output,
-receipt tokens, and storage locations. A hash or byte count is useful for
-correlation but does not let an investigator reconstruct the content.
-
-Original access is a separate capability, `audit.original.read`, and requires an
-interactive session, completed TOTP, a specific purpose, and a fresh
-action-bound proof. Select exactly one retained envelope or script for each
-request. Veyport shows its exact immutable version, digest, and length before
-confirmation. After required intent evidence is preserved, the Hub issues a
-one-use handle that expires within 60 seconds. The download rechecks current
-authority, does not follow redirects, and cannot be replayed or automatically
-retried. A failed or interrupted delivery must be treated as uncertain; it does
-not mean the investigator saved the bytes. The Hub response byte count is not
-proof of a file being saved on the client.
-
-Closing the dialog, losing authority, changing identity, or receiving a refusal
-clears pending local download state. Do not copy original content into routine
-notes, screenshots, or issue reports. Original access is retained as separately
-bounded evidence and does not recreate a download handle during recovery. See
-[[API Reference]] for exact endpoints and limits.
+Use the execution ID, timestamps, and command hash to correlate a run with
+other activity. The panel shows process outcome separately from audit state.
+For example, `outcome_unknown` means the Hub cannot establish the command's
+result. An evidence state of `completion_unconfirmed` means the Hub could not
+confirm the completion record. Check the node before retrying a command with
+side effects. History excludes command contents, stdin, and remote output.
+See [[API Reference]].
 
 ---
 
@@ -126,11 +86,7 @@ The Audit Logs page also supports a lightweight review workflow:
 - **Saved Filters** - keep commonly used filter combinations for later reviews
 - **Flagged Events** - attach notes to suspicious entries or filtered result sets
 
-Principals with **audit.read** can use these workflow features. Before governance
-enrollment, Standard admins can change retention and detection thresholds;
-enrolled installations require the protected change process. The local retention
-action remains an operations-admin action and does not change the immutable
-external archive's retention. Each run examines at most 1,024 indexed candidates,
+Administrators can run retention cleanup. Each run examines at most 1,024 indexed candidates,
 releasing SQLite's writer lock after each group of at most 256. Large backlogs
 need repeated runs. The reported deletion count describes that run; zero can
 mean its candidate window contained only retained recovery provenance. The Hub
@@ -253,6 +209,15 @@ the same `account disabled` / `account dormant` reason - see [[SSH Gateway]] and
 | `ssh.session_closed` | An SSH gateway shell ended - normally (the user disconnected) or, as of feature 009, with detail `reason=forced` when an administrator ended it directly, ended it via **Log out everywhere**, ended it via the user's own **Sign out other sessions**, or disabled the account (see [[Settings]] and [[SSH Gateway]]) |
 | `ssh.session_refused` | An established certificate connected, but the shell itself was refused (account disabled/dormant, or no terminal permission) |
 
+### SSH command actions
+
+| Action | What it means |
+|--------|--------------|
+| `execution.submitted` | The Hub accepted a command for preparation. |
+| `execution.prepared` | The agent resolved the operating system identity. |
+| `execution.dispatched` | The Hub began dispatch. The process may still fail to start. |
+| `execution.finished` | The Hub recorded a final state. Check the process result for failure or an unknown outcome. |
+
 ### API token actions
 
 | Action | What it means |
@@ -275,7 +240,7 @@ the same `account disabled` / `account dormant` reason - see [[SSH Gateway]] and
 |--------|--------------|
 | `ldap.config_updated` | An admin saved LDAP directory settings from the Directory tab (the change summary never includes the bind password) |
 
-### Audit governance actions
+### Audit review and administration actions
 
 | Action | What it means |
 |--------|--------------|
@@ -288,22 +253,3 @@ the same `account disabled` / `account dormant` reason - see [[SSH Gateway]] and
 | `audit.flag_created` | An admin or auditor flagged an audit event or filtered result set |
 
 Notification delivery attempts are shown in **Settings > Notifications**. They are stored in the notification delivery log rather than the local action log.
-
-### Execution and policy evidence types
-
-Enhanced receipt records use separate event types in the external archive:
-
-| Event | Meaning |
-|---|---|
-| `execution.admission` | The submitted command intent and its prepared identity/policy binding were preserved before a protected process could start. It does not prove the process started or finished. |
-| `execution.lifecycle` | A process state transition or final outcome was recorded. A missing or unconfirmed event remains visible as an evidence problem. |
-| `execution.denial` | A protected execution was refused, with redacted metadata describing the denial. |
-| `policy.intent` | The exact approved security change intent was submitted to the fixed external authority before local mutation. |
-| `policy.commit` | The protected policy transition was committed. |
-| `policy.result` | The transition result or a reconciliation outcome was preserved. |
-| `policy.anchor` | Enrollment or continuity evidence for the active policy. |
-
-These event names identify external record types, not rows in the existing local
-Audit Logs table. Check the execution detail and evidence state before treating a
-process outcome as complete. See [[Settings]] for protected approvals and
-[[Architecture]] for the prototype's retention and trust limits.

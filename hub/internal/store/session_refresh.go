@@ -2,11 +2,13 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
-	"github.com/wyiu/veyport/hub/internal/auditrecord"
 	"github.com/wyiu/veyport/hub/internal/lockout"
 	"github.com/wyiu/veyport/hub/internal/model"
 	"github.com/wyiu/veyport/hub/internal/session"
@@ -25,8 +27,8 @@ var ErrSessionRefreshRejected = errors.New("refresh token is no longer current")
 // Mandatory password replacement uses a purpose-bound recovery challenge and
 // may never publish normal access or refresh authority, including initial issue.
 func (s *Store) RotateSessionRefresh(ctx context.Context, user *model.User, sessionID, previous, next string, now time.Time, policy lockout.Policy) error {
-	if user == nil || user.ID == "" || sessionID == "" || !auditrecord.ValidHash(next) ||
-		(previous != "" && (!auditrecord.ValidHash(previous) || previous == next)) {
+	if user == nil || user.ID == "" || sessionID == "" || !validRefreshDigest(next) ||
+		(previous != "" && (!validRefreshDigest(previous) || previous == next)) {
 		return ErrSessionRefreshRejected
 	}
 	tx, cleanup, err := s.protectedTransaction(ctx)
@@ -66,4 +68,29 @@ func (s *Store) RotateSessionRefresh(ctx context.Context, user *model.User, sess
 		return fmt.Errorf("commit refresh rotation: %w", err)
 	}
 	return nil
+}
+
+// protectedTransaction upgrades this connection to FULL synchronous durability
+// before rotating a refresh token. WAL NORMAL can lose an acknowledged transaction
+// after power loss and is insufficient for single-use refresh tokens.
+func (s *Store) protectedTransaction(ctx context.Context) (*sql.Tx, func(), error) {
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return nil, func() {}, err
+	}
+	if _, err = conn.ExecContext(ctx, "PRAGMA synchronous=FULL"); err != nil {
+		conn.Close()
+		return nil, func() {}, err
+	}
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		conn.Close()
+		return nil, func() {}, err
+	}
+	return tx, func() { _ = tx.Rollback(); _ = conn.Close() }, nil
+}
+
+func validRefreshDigest(s string) bool {
+	b, e := hex.DecodeString(s)
+	return e == nil && len(b) == 32 && s == strings.ToLower(s)
 }

@@ -16,6 +16,7 @@ import sys
 import tarfile
 import time
 
+# Fixed historical trial only. The active security policy supplies its own inventory.
 PROJECTS = (
     "hub/go.mod", "agent/go.mod", "cli/go.mod", "proto/go.mod",
     "infra/application-access/fixture/go.mod", "web/package.json",
@@ -214,7 +215,7 @@ def report_digest(path):
         return None
 
 
-def scan_projects(source, scanner, raw, python, public_root, timeout=300, *,
+def scan_projects(source, scanner, raw, python=None, public_root=None, timeout=300, *,
                   projects=None, assessor=None, ignore_policy=False, verify_source=None,
                   attempt_binding=None, expected_requirements_sha256=PYTHON_REQUIREMENTS_SHA256):
     projects = PROJECTS if projects is None else projects
@@ -222,7 +223,8 @@ def scan_projects(source, scanner, raw, python, public_root, timeout=300, *,
     if attempt_binding is not None and (type(attempt_binding) is not str
                                        or not re.fullmatch('[0-9a-f]{64}', attempt_binding)):
         raise ValueError("Invalid application attempt binding")
-    python_command = python_resolver_command(raw, python, public_root)
+    if any(project.endswith("requirements.txt") for project in projects):
+        python_command = python_resolver_command(raw, python, public_root)
     private_tmp = raw / "snyk-tmp"
     private_tmp.mkdir(mode=0o700, exist_ok=True)
     rows = []
@@ -443,14 +445,17 @@ def verify_snyk_resolution(raw, scanner):
 
 def dependency_commands(args, *, projects=PROJECTS, python_lock_path=PYTHON_LOCK_PATH):
     """Trusted runner commands shared by the fixed trial and policy candidate."""
-    lock = args.control / python_lock_path
     commands = [
         (["npm", "ci", "--ignore-scripts", "--include=dev", "--no-audit", "--no-fund"], args.source / "web"),
-        (["/usr/bin/python3.12", "-I", "-m", "venv", "--copies", str(args.public_root / "venv")], args.source),
-        ([args.public_root / "venv/bin/python", "-I", "-m", "pip", "--isolated", "install", "--require-hashes",
-          "--only-binary=:all:", "--disable-pip-version-check", "-r", lock,
-          "-r", args.source / projects[-1]], args.source),
     ]
+    if PROJECTS[-1] in projects:
+        lock = args.control / python_lock_path
+        commands.extend([
+            (["/usr/bin/python3.12", "-I", "-m", "venv", "--copies", str(args.public_root / "venv")], args.source),
+            ([args.public_root / "venv/bin/python", "-I", "-m", "pip", "--isolated", "install", "--require-hashes",
+              "--only-binary=:all:", "--disable-pip-version-check", "-r", lock,
+              "-r", args.source / PROJECTS[-1]], args.source),
+        ])
     # Pre-resolve Go package graphs without executing repository code or editing manifests.
     for project in projects:
         if not project.endswith("go.mod"):

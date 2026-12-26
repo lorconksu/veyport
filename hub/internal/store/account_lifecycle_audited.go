@@ -106,10 +106,7 @@ type DisableUserResult struct {
 
 func (s *Store) DisableUserAudited(userID, byID string, now time.Time, entry model.AuditEntry, actor AccountManagementActor) (out DisableUserResult, err error) {
 	err = s.accountManagementWrite(now, actor, func(ctx context.Context, conn *sql.Conn, clock func() time.Time) error {
-		// Disabling a protected security principal is intentionally allowed: it
-		// is the immediate revocation path used to invalidate an approver while
-		// a governed change is in flight. Other account mutations still require
-		// the governed security-change workflow.
+		// Allow immediate revocation even for a legacy protected account.
 		var role model.Role
 		var disabled sql.NullString
 		if err := conn.QueryRowContext(ctx, "SELECT role,disabled_at FROM users WHERE id=?", userID).Scan(&role, &disabled); err != nil {

@@ -460,7 +460,7 @@ On success, the Hub also sets `__Host-veyport_access`, `__Host-veyport_refresh`,
 - `401` - Invalid TOTP code
 - `400` - TOTP not set up (call `/api/auth/totp/setup` first)
 - `409` - Setup snapshot changed or TOTP already enabled; sign in again
-- `403` - Recovery requires current governance or audited shell authority
+- `403` - Recovery authorization is missing or no longer valid
 - `500` - Authentication change could not be persisted; details are withheld
 
 **cURL:**
@@ -614,7 +614,7 @@ Admin-only: disable TOTP for another user. Requires the admin's own TOTP code fo
 Success confirms one committed transaction removing the factor, advancing token
 and SSH credential generations, revoking browser/API/application authority and
 recording the success audit. Previously issued SSH certificates remain revoked
-after MFA reenrollment. Protected principals require governed recovery.
+after MFA reenrollment. The Hub refuses ordinary resets for protected accounts.
 
 | Property | Value |
 |---|---|
@@ -739,8 +739,8 @@ The same fields appear on `GET /api/auth/me` and in the `user` object returned b
 non-admin only ever sees their own values there.
 
 The user object also includes `credential_revision` (a non-secret generation value used for
-conditional administrative password resets) and `protected` (whether the target is governed by
-the protected-principal workflow). `auth_provider` identifies `local` or `ldap`; clients must
+conditional administrative password resets) and `protected` (whether ordinary administrative
+recovery is restricted). `auth_provider` identifies `local` or `ldap`. Clients must
 handle absent or unrecognized values as Unknown and must not assume Local.
 
 **cURL:**
@@ -964,8 +964,7 @@ API tokens are not accepted.
 
 There is no request body. Response `200` is `{ "user": { ... }, "changed": true|false }`. An
 already active account is an unchanged no-op. A dormant locked account remains Locked. A disabled
-account is refused with `409`; use Enable for disabled accounts. Protected targets return the
-existing structured security approval response (`403`). The operation is audited.
+account is refused with `409`. Use Enable for disabled accounts. Protected targets return `403`. The operation is audited.
 
 ### POST /api/users/{id}/password-reset
 
@@ -1101,108 +1100,24 @@ Audit viewing and workflow endpoints are available to **admins and auditors**. A
 - `GET /api/audit-logs/detections`
 - `GET /api/audit-users`
 
-### Protected security governance
-
-The feature-branch governance API uses live capabilities and a protected preview,
-step-up, approval, and apply flow. Operations `admin` is not a security role.
-Browser and CLI mutation calls require an interactive session; API tokens cannot
-provide fresh action-bound MFA.
-
-| Method and path | Purpose / authority |
-|---|---|
-| `GET /api/audit-policy` | Read active policy, readiness, and effective capabilities. Full details require security-read or valid initial-bootstrap authority. |
-| `POST /api/audit-policy/test` | Bounded explicit destination qualification test under the fixed operator-managed endpoint allowlist; it does not activate policy or run a command. |
-| `POST /api/security/secrets` | Write-only destination/password material; returns only an immutable `credential_ref` and set indicator. There is no read-back route. |
-| `POST /api/security/changes/preview` | Preview `{reason, expected_version, change}`; returns the canonical proposal and digest. |
-| `POST /api/security/step-up` | Bind fresh MFA to `security.request`, `security.approve`, or `security.apply`, exact digest, and (for approve/apply) exact change ID. |
-| `POST /api/security/changes` | Submit the returned proposal and action-bound `step_up_proof`. |
-| `GET /api/security/changes?limit=50&offset=0` | Bounded summaries for live security readers; list page limit is 1–100. |
-| `GET /api/security/changes/{id}` | Read one exact authorized request, including a request where the caller is specifically nominated. Nomination permits this request-scoped review only. |
-| `GET /api/security/principals?limit=50&offset=0&search=...` | Bounded safe principal selector for security readers or initial-bootstrap authority; search is limited and does not expose credentials or LDAP details. |
-| `POST /api/security/changes/{id}/approve` | Record one independent-person approval with a proof bound to this request and digest. |
-| `POST /api/security/changes/{id}/apply` | Apply an approved exact change using a current-version compare-and-swap and fresh proof. |
-| `POST /api/security/changes/{id}/reconcile` | Resume reconciliation of that existing application decision; it does not create a new decision or bypass quorum. |
-
-Changes are typed (`bootstrap`, `policy`, `role`, `person`, `recovery`,
-`audit-settings`, or `ldap`). Reasons and expected positive policy versions are
-required. The baseline quorum is the requester and two approvers linked to
-distinct verified person identities. Editing a request invalidates prior votes;
-stale, expired, revoked, or digest-mismatched approvals do not count. The server
-rechecks live authority at approval and application.
-
-The `recovery` operation `password-reset` accepts local accounts only. LDAP
-targets are refused during preview and request, and checked again inside apply
-and password completion transactions. Directory passwords must be recovered in
-the directory.
-
-Bootstrap nominations include the requester as officer and two other people as
-approvers, all with verified person IDs, operator evidence, and completed MFA.
-An initial nominee may still be an ordinary viewer without global
-`security.read` or `security.approve`. Such a nominee can review only the exact
-nominated request ID through the request-specific route; nomination never grants
-broad request listing, policy visibility, principal lookup, or global
-capabilities. Do not use global `/auth/me` capabilities to infer the rights for a
-particular nominated request.
-
-Credentials are uploaded separately and never appear in request diffs or policy
-readback. Credential-bearing URLs, private keys, and secret values do not belong
-in proposal files or reasons. A fresh proof authorizes only its action, request,
-and digest, and is not a reusable bearer token. See [[Settings]] and [[CLI]] for
-the operator workflows.
-
-### Execution investigation and controlled originals
+### Execution investigation
 
 `GET /api/executions` and `GET /api/executions/{id}` require the live `audit.read`
-capability. They return redacted execution metadata: actor, target, hashes and
-lengths, policy version, process/evidence state, and prepared OS identity. An
-attempt refused before preparation has `preparation: null`. These responses
-exclude command/script bytes, output, receipt tokens, and archive references.
+capability. They return the actor, target, command SHA-256 and byte count,
+policy version, process and evidence states, and prepared OS identity. An
+attempt refused before preparation has `preparation: null`. Responses exclude
+command contents, stdin, and output.
 List filters are `actor_id`, `node_id`, `os_user`, `policy_version`, `state`, and
 `evidence_state`; `limit` defaults to 50 and is capped at 100, with `offset`
 pagination.
 
-Standard SSH command preparation or admission failures return a diagnostic on
-stderr and a nonzero exit status to a responsive client; Enhanced mode provides
-this response after complete input collection. Cancellation during Enhanced
-collection may instead close the channel. Inspect the redacted execution
+SSH command preparation or admission failures return a diagnostic on
+stderr and a nonzero exit status to a responsive client. Inspect the execution
 record for its durable state. An admission failure does not establish that a
 process ran. After an attempted launch, a transport failure can leave the remote
 outcome uncertain. Once finalization begins for an accepted execution, final SSH
 response delivery and relay cleanup have a deadline of at most two seconds, with SSH connection closure
 if response delivery stalls. Do not automatically retry an uncertain execution.
-
-Original access requires a live interactive session with `audit.original.read`,
-enrolled MFA, and a fresh action-bound TOTP proof. Each request selects exactly
-one `envelope` or `script`, with a nonempty purpose of at most 1,024 UTF-8 bytes.
-
-| Method and path | Request / response |
-|---|---|
-| `POST /api/executions/{id}/original-access/preview` | `{purpose, records: [kind]}` → `{action, digest, records: [{kind, event_id, sha256, bytes, version_id}]}` |
-| `POST /api/executions/{id}/original-access/step-up` | Same selection plus `digest` and `code` → `{proof, expires_at}`; proof expires after five minutes |
-| `POST /api/executions/{id}/original-access` | Same selection plus `digest` and `step_up_proof` → `201 {handle, expires_at, download_url}` |
-| `GET /api/audit-originals/{handle}` | Downloads the selected exact archived version once; `Cache-Control: no-store, private` |
-
-The handle expires within 60 seconds, is bound to the actor and session, and is
-consumed durably before the archive opens. Permission, identity revision, and
-session validity are checked again before bytes are delivered. Do not retry a
-download automatically, including after a `401`, disconnect, or archive error;
-obtain a new preview, fresh MFA proof, and handle instead. API tokens cannot use
-the preview, step-up, authorization, or download routes.
-
-Required intent and start evidence must be preserved externally before original
-bytes are read. Results distinguish completed, interrupted, and unconfirmed
-delivery. `delivery.scope` is `hub_response`; `bytes_written: null` means the byte
-count is unknown. A completed result measures bytes accepted by the Hub response
-writer, without asserting that a client saved them. Archive/evidence failures
-return opaque `503` errors; missing permission, expired authority, or replay
-returns `403` (an expired login may return `401`).
-
-Local original-access metadata is bounded to 4,096 records, with confirmed or
-permanently incomplete history pruned after 30 days. Pending evidence is bounded
-to 1,024 records / 16 MiB, retried with a one-minute backoff for at most 24 hours.
-Capacity exhaustion refuses access; expired recovery becomes permanently
-incomplete and never recreates a download handle. The original objects retain
-their separately approved external retention.
 
 ### 16. GET /api/audit-logs
 
@@ -1235,9 +1150,11 @@ Log actions: `log.tail_started`
 
 Terminal actions: `terminal.opened`, `terminal.closed`
 
+SSH command actions include `execution.submitted`, `execution.prepared`, `execution.dispatched`, and `execution.finished`. Use the correlation ID to look up the command under `/api/executions/{id}`.
+
 API token actions: `api_token.created`, `api_token.revoked`
 
-Audit governance actions: `audit.exported`, `audit.review_completed`, `audit.filter_saved`, `audit.filter_deleted`, `audit.retention_updated`, `audit.retention_executed`, `audit.flag_created`
+Audit review and administration actions include `audit.exported`, `audit.review_completed`, `audit.filter_saved`, `audit.filter_deleted`, `audit.retention_updated`, `audit.retention_executed`, and `audit.flag_created`.
 
 **Response (200):**
 
@@ -3441,10 +3358,5 @@ Application access is configured and managed in [[Application Access]]. These en
 
 Application grants and configuration changes revoke affected sessions. Application sessions use their own idle and absolute deadlines, separate from portal sessions. A browser-only unauthenticated application document request can be redirected to the fixed portal launch flow; API and non-browser requests receive `401`.
 
-Governance request, approval, and applier-claim writes revalidate a live actor-owned
-session and the proof's credential generation inside the SQLite writer
-transaction. Proof consumption and mutation commit together. Expiry decisions
-advance the caller's clock through writer-lock waits; revoked or expired session,
-proof, or request authority is refused without consuming the proof. Password and
-TOTP completion prepare settings before sampling the mutation clock, then include
+Password and TOTP completion prepare settings before sampling the mutation clock, then include
 connection and writer-lock waits in the transactional authority check.

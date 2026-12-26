@@ -53,13 +53,13 @@
   },
   "overrides": {
     "eslint": {
-      "minimatch": "11.0.8"
+      "minimatch": "11.0.27"
     },
     "@eslint/config-array": {
-      "minimatch": "11.0.8"
+      "minimatch": "11.0.27"
     },
     "@typescript-eslint/typescript-estree": {
-      "minimatch": "11.0.8"
+      "minimatch": "11.0.27"
     },
     "ajv": {
       "uri-js": "npm:fast-uri@4.2.3"

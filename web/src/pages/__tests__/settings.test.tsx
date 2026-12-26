@@ -117,6 +117,14 @@ describe('SettingsPage', () => {
     expect(screen.getByRole('button', { name: 'Notifications' })).toBeInTheDocument()
   })
 
+  it('opens the profile for obsolete security review links without fetching a request', () => {
+    mockApiRoutes({})
+    renderPage('/settings?tab=security&request=old-review')
+    expect(screen.getByText('admin@test.com')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Security' })).not.toBeInTheDocument()
+    expect(mockApiFetch.mock.calls.some(([path]) => /^\/(security|audit-policy)\b/.test(path))).toBe(false)
+  })
+
   it('does not show admin-only tabs for non-admin', () => {
     mockUseAuth.mockReturnValue({
       user: { id: 'u2', username: 'viewer', email: 'v@b.com', role: 'viewer', totp_enabled: true, avatar: null, created_at: '', updated_at: '' },
@@ -130,7 +138,7 @@ describe('SettingsPage', () => {
 
   it.each([
     { role: 'admin', roles: ['admin'], capabilities: [] },
-    { role: 'viewer', roles: ['viewer', 'security-officer'], capabilities: ['security.read', 'security.request'] },
+    { role: 'auditor', roles: ['auditor'], capabilities: ['audit.read'] },
   ])('keeps operational tabs and calls denied without operations.admin ($role)', authority => {
     mockUseAuth.mockReturnValue({
       user: { ...mockUsers[0], ...authority }, login: vi.fn(),

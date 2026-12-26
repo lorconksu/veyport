@@ -267,7 +267,7 @@ class PRPolicyTests(unittest.TestCase):
              'packageManager': 'gomodules' if project.endswith('go.mod') else 'npm' if project.endswith('package.json') else 'pip'},
             0, project)} for project in policy.PROJECTS]
         state = {'source_sha': HEAD, 'control_sha': CONTROL, 'preparation_complete': True,
-                 'manifests_unchanged': True, 'versions': {'snyk': '1.1308.3', 'go': 'go1.26.11',
+                 'manifests_unchanged': True, 'versions': {'snyk': '1.1308.3', 'go': 'go1.26.12',
                  'node': 'v25.2.0', 'npm': '11.0.0', 'python': 'Python 3.12.9', 'age': 'v1.2.0'}}
         summary = policy.public_summary(state, {'projects': rows, 'license_controls': {'status': 'verified'}})
         raw = json.dumps(summary).encode()
@@ -1331,7 +1331,7 @@ class PRWorkflowTests(unittest.TestCase):
                 with self.subTest(key=key, value=bad):
                     self.assertNotEqual(self.run_shell(gate, {**good, key: bad}).returncode, 0)
         self.assertEqual(scalar(gate, 'if', 8), 'always()')
-        self.assertEqual(scalar(self.steps['scan']['Remove public resolver workspace and private plaintext'], 'if', 8), 'always()')
+        self.assertEqual(scalar(self.steps['scan']['Remove private plaintext'], 'if', 8), 'always()')
 
     def test_initializer_creates_isolated_private_paths_without_credentials(self):
         import shutil
@@ -1342,7 +1342,7 @@ class PRWorkflowTests(unittest.TestCase):
                     'SOURCE_SHA': 'a'*40, 'CONTROL_SHA': 'b'*40})
             self.assertEqual(result.returncode, 0, result.stderr)
             env = dict(line.split('=', 1) for line in output.read_text().splitlines())
-            self.addCleanup(shutil.rmtree, env['PUBLIC_PYTHON_ROOT'], ignore_errors=True)
+            self.assertNotIn('PUBLIC_PYTHON_ROOT', env)
             private = Path(env['TRIAL_ROOT'])
             self.assertEqual(private.stat().st_mode & 0o777, 0o700)
             self.assertEqual(env['HOME'], str(private/'home'))

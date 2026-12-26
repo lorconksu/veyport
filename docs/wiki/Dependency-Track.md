@@ -17,15 +17,13 @@ Open **Projects**, search for **Veyport**, and select the version to inspect:
 | Project | Contents |
 |---|---|
 | Veyport / veyport | Main image OS packages and shipped Go binary dependencies |
-| Veyport / audit-ingest | Audit-ingest image dependencies |
-| Veyport / audit-export | Audit-export image dependencies |
 | Veyport / frontend dependencies | Frontend lockfile dependencies, including development tools |
 
 Use **Components** for versions and licenses, and **Audit Vulnerabilities** for advisories and triage. The frontend project describes the source dependency tree; it does not claim every package is present in the final browser bundle. The separately labeled synthetic demo project is test data and is not a Veyport release.
 
 ## How updates arrive
 
-The release pipeline already publishes checksummed SBOM evidence for its exact images. A small service inside the private network checks GitHub every ten minutes, verifies the release evidence, converts the inventories to CycloneDX, and imports them into versioned projects. It obtains frontend lockfiles from the same immutable release commit without executing repository scripts. Only stable published releases from v2.0.55 onward are included; PR builds and prereleases are excluded.
+The release pipeline publishes checksummed SBOM evidence for the Hub image. A small service inside the private network checks GitHub every ten minutes, verifies release evidence, converts inventories to CycloneDX, and imports them into versioned projects. It obtains the frontend lockfile from the same immutable release commit without executing repository scripts. The importer also verifies all three images for historical releases that shipped separate audit services. Only stable published releases from v2.0.55 onward are included. PR builds and prereleases are excluded.
 
 The service waits for Dependency-Track to finish import and analysis before recording success. Failed imports retry, while completed versions are retained and skipped on subsequent runs. The dashboard stays private, and the service uses a dedicated upload credential rather than a personal admin login.
 

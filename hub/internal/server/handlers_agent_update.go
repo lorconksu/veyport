@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"github.com/wyiu/veyport/hub"
-	"github.com/wyiu/veyport/hub/internal/auditrecord"
 	"github.com/wyiu/veyport/hub/internal/grpcserver"
 	"github.com/wyiu/veyport/hub/internal/model"
+	"github.com/wyiu/veyport/hub/internal/strictjson"
 	"github.com/wyiu/veyport/proto/updateutil"
 )
 
@@ -61,7 +61,7 @@ func (s *Server) handleAgentUpdateStart(w http.ResponseWriter, r *http.Request) 
 	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, 2049))
 	r.Body.Close()
-	if err != nil || auditrecord.Decode(raw, &body, 2048) != nil || body.ExpectedVersion == "" || body.ExpectedRevision == "" {
+	if err != nil || strictjson.Decode(raw, &body, 2048) != nil || body.ExpectedVersion == "" || body.ExpectedRevision == "" {
 		respondError(w, http.StatusBadRequest, "expected_version and expected_revision are required; no other update parameters are accepted")
 		return
 	}
@@ -98,7 +98,7 @@ func (s *Server) handleAgentUpdateRecovery(w http.ResponseWriter, r *http.Reques
 	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, 2049))
 	r.Body.Close()
-	if err != nil || auditrecord.Decode(raw, &body, 2048) != nil {
+	if err != nil || strictjson.Decode(raw, &body, 2048) != nil {
 		respondError(w, http.StatusBadRequest, errInvalidRequestBody)
 		return
 	}

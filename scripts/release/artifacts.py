@@ -9,9 +9,7 @@ import subprocess
 from pathlib import Path
 
 BINARIES = ("veyport",) + tuple(
-    f"{name}-linux-{arch}"
-    for name in ("veyport-agent", "veyport-audit-ingest", "veyport-audit-export")
-    for arch in ("amd64", "arm64")
+    f"veyport-agent-linux-{arch}" for arch in ("amd64", "arm64")
 ) + tuple(f"vey-{system}-{arch}" for system in ("linux", "darwin") for arch in ("amd64", "arm64"))
 
 
@@ -35,13 +33,11 @@ def manifest(directory, version, revision, smoke=False):
         if platform.system() != "Linux" or platform.machine() not in ("x86_64", "aarch64", "arm64"):
             raise ValueError("binary version smoke requires a native Linux runner")
         arch = "amd64" if platform.machine() == "x86_64" else "arm64"
-        native = ("veyport", f"vey-linux-{arch}") + tuple(f"{name}-linux-{arch}" for name in ("veyport-agent", "veyport-audit-ingest", "veyport-audit-export"))
+        native = ("veyport", f"vey-linux-{arch}", f"veyport-agent-linux-{arch}")
         for name in native:
             process = subprocess.run([str((directory / name).resolve()), "--version"], capture_output=True, timeout=5, check=True)
             expected = f"vey {version}" if name.startswith("vey-linux-") else version
-            # Optional service CLIs intentionally use their diagnostic writer
-            # for --version; require the same exact single output on either
-            # stream, without accepting extra startup diagnostics.
+            # Accept one exact version on either stream without extra diagnostics.
             if (process.stdout + process.stderr).decode("utf-8").strip() != expected or (process.stdout and process.stderr):
                 raise ValueError("binary version smoke failed")
     payload = {"schema_version": 1, "version": version, "revision": revision, "binaries": records}

@@ -154,7 +154,7 @@ class ProtectedWorkflowTests(unittest.TestCase):
             for bad in ['', 'failure', 'skipped', 'cancelled', '1']:
                 self.assertNotEqual(self.run_shell(gate, {**good, key: bad}).returncode, 0, key)
         self.assertEqual(scalar(gate, 'if', 8), 'always()')
-        self.assertEqual(scalar(scan['Remove public resolver workspace and private plaintext'], 'if', 8), 'always()')
+        self.assertEqual(scalar(scan['Remove private plaintext'], 'if', 8), 'always()')
         upload = scan['Upload only encrypted evidence and allowlisted aggregates']
         self.assertEqual(scalar(upload, 'name', 10), 'protected-merge-${{ github.run_id }}-1')
         paths = upload.split('          path: |\n')[1].split('          if-no-files-found:')[0]

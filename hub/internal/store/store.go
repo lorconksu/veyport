@@ -20,11 +20,7 @@ type Store struct {
 
 	interactivePolicyMu        sync.Mutex
 	interactivePolicyObservers []func()
-	executionPolicyMu          sync.RWMutex
-	executionPolicyKey         string
-	executionPolicyValidator   func(*Store, model.PolicyState) error
-	policyReadContext          context.Context
-	policyReadDB               policyReader
+	securityStateDirs          []legacySecurityDir
 
 	auditRetentionMu     sync.Mutex
 	auditRetentionEpoch  int64
@@ -63,6 +59,16 @@ func appendConnectionPragmas(dsn string) string {
 }
 
 func New(dbPath string) (*Store, error) {
+	return NewWithSecurityStateDir(dbPath, "")
+}
+
+// NewWithSecurityStateDir also checks an operator-configured legacy location.
+// Do this before opening SQLite, including when restoring a missing database.
+func NewWithSecurityStateDir(dbPath, dir string) (*Store, error) {
+	st := &Store{securityStateDirs: legacySecurityDirs(dbPath, dir)}
+	if err := st.checkLegacyEnrollment(); err != nil {
+		return nil, err
+	}
 	if dbPath == ":memory:" {
 		dbPath = fmt.Sprintf("file:veyport-%d?mode=memory&cache=shared", time.Now().UnixNano())
 	} else if !strings.HasPrefix(dbPath, "file:") {
@@ -71,6 +77,11 @@ func New(dbPath string) (*Store, error) {
 	db, err := sql.Open("sqlite", appendConnectionPragmas(dbPath))
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
+	}
+
+	if err := checkBeforeMigration(db); err != nil {
+		db.Close()
+		return nil, err
 	}
 
 	// journal_mode is database-level (persistent in the DB header), so a
@@ -87,7 +98,15 @@ func New(dbPath string) (*Store, error) {
 		return nil, fmt.Errorf("run migrations: %w", err)
 	}
 
-	st := &Store{db: db}
+	st.db = db
+	if err := st.checkStandardAudit(context.Background(), db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := st.checkLegacyEvidence(); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if err := st.ReconcileExecutions(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("reconcile executions: %w", err)

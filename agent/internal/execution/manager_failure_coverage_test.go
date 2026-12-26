@@ -15,7 +15,6 @@ import (
 
 	"github.com/wyiu/veyport/agent/internal/executionidentity"
 	"github.com/wyiu/veyport/agent/internal/sessionlimit"
-	"github.com/wyiu/veyport/proto/protectedinput"
 	pb "github.com/wyiu/veyport/proto/veyport/v1"
 	"google.golang.org/protobuf/proto"
 )
@@ -274,65 +273,5 @@ func TestCompletionDurabilityFailurePreservesRealExitAndPreventsReplay(t *testin
 	}
 	if record, ok := reopened.Status(p.ExecutionId); !ok || record.State != "outcome_unknown" || record.Result != nil {
 		t.Fatalf("restart claimed a durable completion that failed: %+v", record)
-	}
-}
-
-type unavailablePreparationSpool struct{}
-
-func (unavailablePreparationSpool) Ready() error { return nil }
-func (unavailablePreparationSpool) Create() (protectedinput.File, error) {
-	return nil, io.ErrUnexpectedEOF
-}
-
-func TestProtectedPreparationStorageFailureAndExpiryReleaseCapacity(t *testing.T) {
-	m, spool := protectedManager(t)
-	budget := sessionlimit.New(1)
-	m.budget = budget
-	for _, req := range []*pb.ExecutionPrepare{
-		{ExecutionId: "ordinary", NodeId: "node", Command: "exit 0", ScriptLength: 1},
-		{ExecutionId: "length", NodeId: "node", Command: "sh -s", Enhanced: true, ScriptLength: protectedinput.MaxScriptBytes + 1, ScriptSha256: make([]byte, 32)},
-		{ExecutionId: "hash", NodeId: "node", Command: "sh -s", Enhanced: true, ScriptSha256: []byte("short")},
-	} {
-		if got := m.Prepare(req); got.Error == "" || m.Status(req.ExecutionId).State != "not_found" {
-			t.Fatal("invalid script binding reserved authority")
-		}
-	}
-	m.spool = unavailablePreparationSpool{}
-	if got := m.Prepare(&pb.ExecutionPrepare{ExecutionId: "storage-failure", NodeId: "node", Command: "sh -s", Enhanced: true, ScriptSha256: make([]byte, 32)}); got.Error == "" {
-		t.Fatal("failed spool creation installed a preparation")
-	}
-	requireExecutionBudgetReleased(t, budget)
-	m.spool = spool
-	m.ttl = 20 * time.Millisecond
-	p := protectedPrepare(t, m, "sh -s", nil)
-	deadline := time.Now().Add(time.Second)
-	for m.Status(p.ExecutionId).State != "not_found" {
-		if time.Now().After(deadline) {
-			t.Fatal("protected preparation did not expire")
-		}
-		time.Sleep(time.Millisecond)
-	}
-	if len(spool.files) != 1 || !spool.files[0].closed {
-		t.Fatal("expired protected preparation retained its raw spool")
-	}
-	requireExecutionBudgetReleased(t, budget)
-}
-
-func TestProtectedSpoolOpenFailureConsumesClaimWithoutProcessEffect(t *testing.T) {
-	m, spool := protectedManager(t)
-	marker := filepath.Join(t.TempDir(), "never-launched")
-	script := []byte(fmt.Sprintf("printf effect > %q", marker))
-	p := protectedPrepare(t, m, "sh -s", script)
-	uploadScript(t, m, p, script)
-	// The sealed fixture becomes unavailable after admission, before process start.
-	spool.files[0].closed = true
-	if _, err := protectedStart(m, p, "authenticated-fixture"); err == nil || !strings.Contains(err.Error(), "protected input unavailable before launch") {
-		t.Fatalf("unreadable spool launched: %v", err)
-	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatal("unreadable admitted source produced a process effect")
-	}
-	if _, err := protectedStart(m, p, "another-receipt"); !errors.Is(err, ErrAlreadyClaimed) {
-		t.Fatalf("consumed claim became retryable: %v", err)
 	}
 }

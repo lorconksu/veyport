@@ -304,19 +304,6 @@ func updateUserTOTPConn(ctx context.Context, conn *sql.Conn, userID string, secr
 		if _, err := conn.ExecContext(ctx, "DELETE FROM local_break_glass_recoveries WHERE user_id=?", userID); err != nil {
 			return err
 		}
-		result, deleteErr := conn.ExecContext(ctx, "DELETE FROM security_mfa_recoveries WHERE user_id=?", userID)
-		if deleteErr != nil {
-			return deleteErr
-		}
-		consumed, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if consumed > 0 {
-			if _, err := conn.ExecContext(ctx, "UPDATE users SET token_generation=token_generation+1 WHERE id=?", userID); err != nil {
-				return err
-			}
-		}
 	}
 	return err
 

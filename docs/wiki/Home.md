@@ -2,12 +2,9 @@
 
 Veyport is a web-based control panel for managing your servers. Instead of opening separate SSH sessions for each machine, you can see all your servers in one place, check their status at a glance, tail logs, browse files, transfer files, and open governed terminal sessions from your browser.
 
-Veyport keeps local audit metadata for supported account, server, and workflow
-actions. Local metadata follows the Hub's configured retention and is not a
-permanent external evidence store. The optional Enhanced profile preserves
-covered command intent and selected originals through a separate receipt and
-encrypted archive path; that evidence is limited to the submitted command or
-complete supported script, not all remote process activity.
+Veyport stores audit metadata locally on the Hub. Use [[Audit Logs]] to filter,
+review, flag, and export events. The Hub applies the configured retention period
+to local action logs.
 
 ![Fleet Dashboard](screenshots/dashboard-veyport.png)
 
@@ -21,7 +18,7 @@ complete supported script, not all remote process activity.
 - Opens browser-based terminal sessions for admins and authorized LDAP users
 - Provides no-PTY command passthrough with `vey ssh <node> -- '<command>'` in the published CLI prototype ([[CLI Automation]])
 - Supports drag-and-drop file transfers via the Dropzone uploader
-- Records local audit metadata for supported account, server, file, terminal, and governance actions
+- Records local audit metadata for account, server, file, terminal, and review actions
 - Requires two-factor authentication for every account - no exceptions
 - Supports multiple user accounts with Admin, Auditor, and Viewer roles
 - Signs users in against an existing LDAP directory (FreeIPA, OpenLDAP, Active Directory) with group-based role mapping, configured from the Settings &rarr; Directory tab
@@ -30,10 +27,7 @@ complete supported script, not all remote process activity.
 - Enforces sensitive path blocklists to prevent agents from exposing restricted filesystem paths
 - Records terminal open and close events alongside file, login, and server-management activity
 
-Standard mode keeps these local audit features standalone. Enhanced command
-evidence is an opt-in prototype with external receipt/archive requirements and
-separate operational limits; it is not enabled by installing Veyport alone. See
-[[CLI]], [[CLI Automation]], [[SSH Gateway]], [[Audit Logs]], and
+See [[CLI]], [[CLI Automation]], [[SSH Gateway]], [[Audit Logs]], and
 [[Architecture]] for the feature boundary and prototype identity. The currently
 published command-passthrough prototype is Hub `2.0.50-prototype.9` / tag
 `prototype-ssh-passthrough.9`, with CLI and agent prototype 9 artifacts. Older

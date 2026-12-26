@@ -190,9 +190,12 @@ class PolicyTests(unittest.TestCase):
                 self.assertFalse(self.policy.assess(self.policy.trial.load_report(path), 0,
                                                    'hub/go.mod')['technically_complete'])
 
-    def test_missing_or_duplicate_eighth_project_incomplete(self):
+    def test_missing_or_duplicate_project_incomplete(self):
         rows = [dict(path=p, **self.policy.assess(report(p), 0, p)) for p in self.policy.PROJECTS]
-        self.assertEqual(len(rows), 8)
+        self.assertEqual([r['path'] for r in rows], [
+            'hub/go.mod', 'agent/go.mod', 'cli/go.mod', 'proto/go.mod',
+            'infra/application-access/fixture/go.mod', 'web/package.json', 'tests/e2e/package.json',
+        ])
         for candidates in [rows[:-2] + rows[-1:], rows + [rows[0]], rows + [dict(rows[0], path='extra')]]:
             self.assertEqual(self.policy.policy_result(candidates)['exit_code'], 2)
 
@@ -226,8 +229,7 @@ class PolicyTests(unittest.TestCase):
         subprocess.run(['git', 'init', '-q', str(root)], check=True)
         for name in self.policy.MANIFESTS:
             path = root / name; path.parent.mkdir(parents=True, exist_ok=True)
-            content = ('module example.test/module\n\ngo 1.26.11\n' if name.endswith('go.mod') else
-                       'boto3==1.40.72\ncryptography==50.0.2\n' if name.endswith('requirements.txt') else
+            content = ('module example.test/module\n\ngo 1.26.12\n' if name.endswith('go.mod') else
                        '{"lockfileVersion":3,"packages":{}}\n' if name.endswith('package-lock.json') else
                        '{}\n' if name.endswith('package.json') else '')
             path.write_text(content)
@@ -236,69 +238,16 @@ class PolicyTests(unittest.TestCase):
                         'user.email=synthetic@example.invalid', 'commit', '-qm', 'fixture'], check=True)
         return self.policy.trial.revision(root)
 
-    def test_candidate_requires_new_exact_python_bytes_even_when_old_bytes_are_committed(self):
-        for content, accepted in [('boto3==1.40.72\ncryptography==50.0.2\n', True),
-                                  ('boto3==1.40.72\ncryptography==46.0.5\n', False),
-                                  ('boto3==1.40.72\ncryptography==50.0.2\n\n', False)]:
-            with self.subTest(content=content), tempfile.TemporaryDirectory() as directory:
-                root=Path(directory); self.make_source(root)
-                (root/self.policy.PROJECTS[-1]).write_text(content)
-                subprocess.run(['git', '-C', str(root), 'add', '.'], check=True)
-                subprocess.run(['git', '-C', str(root), '-c', 'user.name=Synthetic', '-c',
-                    'user.email=synthetic@example.invalid', 'commit', '--allow-empty', '-qm', 'requirements'], check=True)
-                sha=self.policy.trial.revision(root)
-                if accepted:
-                    self.assertIn(self.policy.PROJECTS[-1], self.policy.validate_source(root, sha))
-                else:
-                    with self.assertRaisesRegex(ValueError, 'Python wheel closure unqualified'):
-                        self.policy.validate_source(root, sha)
-
-    def test_candidate_python_hash_reaches_mirror_and_every_scan_attempt(self):
-        for tamper in (False, True):
-            with self.subTest(tamper=tamper), tempfile.TemporaryDirectory() as directory, \
-                 tempfile.TemporaryDirectory(prefix='veyport-snyk-public.', dir='/tmp') as public_directory:
-                root=Path(directory); source=root/'source'; source.mkdir(); sha=self.make_source(source)
-                public=Path(public_directory); raw=root/'raw'; raw.mkdir()
-                trial=self.policy.trial
-                binding=trial.create_python_mirror(public, source, sha, sources={sha:self.policy.GO_VERSION},
-                    expected_requirements_sha256=self.policy.PYTHON_REQUIREMENTS_SHA256)
-                args=SimpleNamespace(source=source, control=root/'control', sha=sha, control_sha='b'*40,
-                    scanner=root/'scanner', public_root=public)
-                lock=args.control/'scripts/security/snyk_policy_requirements.lock'
-                lock.parent.mkdir(parents=True); lock.write_text('synthetic candidate lock')
-                hashes=self.policy.validate_source(source, sha)
-                state={'source_sha':sha, 'control_sha':args.control_sha, 'preparation_complete':True,
-                    'manifest_hashes':hashes, 'python_mirror':binding, 'versions':{'snyk':'1.2.3'},
-                    'run_identity_sha256':'f'*64,
-                    'python_lock':{'path':'scripts/security/snyk_policy_requirements.lock',
-                                   'sha256':self.policy.file_digest(lock)}}
-                trial.write_json(raw/'state.json', state)
-                python_attempts=[]
-                def capture(command, cwd, prefix, timeout, env=None):
-                    project=self.policy.PROJECTS[int(prefix.name.split('-')[1])]
-                    if project.endswith('requirements.txt'):
-                        python_attempts.append(prefix.name)
-                        self.assertEqual((cwd/'requirements.txt').read_text(),
-                            'boto3==1.40.72\ncryptography==50.0.2\n')
-                        if len(python_attempts)==1:
-                            if tamper:
-                                mirror=cwd/'requirements.txt'; mirror.chmod(0o600); mirror.write_text('tampered\n')
-                            return 2
-                    trial.write_json(prefix.with_suffix('.json'), report(project))
-                    return 0
-                with mock.patch.dict(os.environ, {'SNYK_TOKEN':'synthetic-test-token'}), \
-                     mock.patch.object(self.policy, 'verify_revisions', return_value=hashes), \
-                     mock.patch.object(trial, 'verify_snyk_resolution', return_value='1.2.3'), \
-                     mock.patch.object(trial, 'python_resolver_command', return_value=root/'wrapper'), \
-                     mock.patch.object(self.policy, 'run_controls', return_value=True), \
-                     mock.patch.object(trial, 'capture', side_effect=capture):
-                    if tamper:
-                        with self.assertRaisesRegex(ValueError, 'Python mirror source or content hash mismatch'):
-                            self.policy.scan(args, raw)
-                        self.assertEqual(len(python_attempts), 1)
-                    else:
-                        self.assertTrue(self.policy.scan(args, raw))
-                        self.assertEqual(len(python_attempts), 2)
+    def test_unexpected_requirements_rejected_even_when_tracked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.make_source(root)
+            (root / 'requirements.txt').write_text('example==1.0\n')
+            subprocess.run(['git', '-C', str(root), 'add', '.'], check=True)
+            subprocess.run(['git', '-C', str(root), '-c', 'user.name=Synthetic', '-c',
+                'user.email=synthetic@example.invalid', 'commit', '-qm', 'requirements'], check=True)
+            with self.assertRaisesRegex(ValueError, 'Missing or unsupported dependency manifest'):
+                self.policy.validate_source(root, self.policy.trial.revision(root))
 
     def test_historical_python_defaults_bind_original_bytes_and_original_lock(self):
         trial=self.policy.trial
@@ -329,16 +278,16 @@ class PolicyTests(unittest.TestCase):
                     path = root / 'web/package.json'; path.unlink(); path.symlink_to('/dev/null')
                 elif change == 'drift': (root / 'web/package.json').write_text('{"changed":true}')
                 elif change == 'go': (root / 'hub/go.mod').write_text('module x\ngo 1.99\n')
-                elif change == 'python': (root / self.policy.PROJECTS[-1]).write_text('unsafe\n')
+                elif change == 'python': (root / 'requirements.txt').write_text('unsafe\n')
                 elif change == 'npmrc': (root / '.npmrc').write_text('onload-script=unsafe\n')
                 elif change == 'generated-link': (root/'web/node_modules').symlink_to('/tmp', target_is_directory=True)
-                elif change == 'toolchain': (root / 'hub/go.mod').write_text('module x\ngo 1.26.11\ntoolchain go1.99\n')
+                elif change == 'toolchain': (root / 'hub/go.mod').write_text('module x\ngo 1.26.12\ntoolchain go1.99\n')
                 if change == 'none': self.assertEqual(set(self.policy.validate_source(root, sha)), set(self.policy.MANIFESTS))
                 else:
                     with self.assertRaises(ValueError): self.policy.validate_source(root, sha)
 
     def test_untrusted_paths_and_external_replacements_rejected_even_when_committed(self):
-        for name, content in [('hub/go.mod', 'module x\ngo 1.26.11\nreplace x => /tmp\n'),
+        for name, content in [('hub/go.mod', 'module x\ngo 1.26.12\nreplace x => /tmp\n'),
                               ('web/package.json', '{"dependencies":{"x":"file:/tmp"}}'),
                               ('web/package-lock.json', '{"lockfileVersion":3,"packages":{"node_modules/x":{"resolved":"git+https://example.invalid/x"}}}'),
                               ('.npmrc', 'registry=https://example.invalid'),
@@ -371,7 +320,7 @@ class PolicyTests(unittest.TestCase):
             with self.subTest(directive=directive), tempfile.TemporaryDirectory() as directory:
                 source = Path(directory)
                 self.make_source(source)
-                (source / 'hub/go.mod').write_text('module example.test/module\n\ngo 1.26.11\n\n' + directive + '\n')
+                (source / 'hub/go.mod').write_text('module example.test/module\n\ngo 1.26.12\n\n' + directive + '\n')
                 subprocess.run(['git', '-C', str(source), 'add', '.'], check=True)
                 subprocess.run(['git', '-C', str(source), '-c', 'user.name=Synthetic', '-c',
                                 'user.email=synthetic@example.invalid', 'commit', '-qm', 'replacement fixture'], check=True)
@@ -405,19 +354,28 @@ class PolicyTests(unittest.TestCase):
                 side_effect=AssertionError('scanner started')):
             with self.assertRaises(ValueError): self.policy.scan(args, Path('/unneeded'))
 
-    def test_prepare_records_eight_targets_and_has_private_version_workspace(self):
+    def test_active_go_version_is_independent_of_historical_trial(self):
+        active = self.policy.VERSION_PATTERNS['go']
+        historical = self.policy.trial.VERSION_PATTERNS['go']
+        current = 'go' + self.policy.GO_VERSION
+        self.assertIsNotNone(re.fullmatch(active, current))
+        self.assertIsNone(re.fullmatch(historical, current))
+        self.assertIsNotNone(re.fullmatch(historical, 'go1.26.11'))
+        for other in ('go1.26.11', 'go1.26.13', current.replace('.', 'x')):
+            self.assertIsNone(re.fullmatch(active, other))
+
+    def test_prepare_records_seven_targets_and_has_private_version_workspace(self):
         for failure in [None, 'dependency', 'version', 'drift']:
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory, \
                  tempfile.TemporaryDirectory(prefix='veyport-snyk-public.', dir='/tmp') as public_directory:
                 root=Path(directory); source=root/'source'; source.mkdir(); sha=self.make_source(source)
-                control=root/'controller'; lock=control/'scripts/security/snyk_policy_requirements.lock'
-                lock.parent.mkdir(parents=True); lock.write_text('synthetic trusted lock')
+                control=root/'controller'
                 raw=root/'raw'; raw.mkdir(mode=0o700)
                 args=SimpleNamespace(root=root, source=source, control=control, sha=sha, control_sha='b'*40,
                                      scanner=root/'scanner', public_root=Path(public_directory))
                 args.scanner.write_text('synthetic scanner bytes')
                 hashes=self.policy.validate_source(source, sha)
-                versions={'snyk':'1.2.3', 'go':'go version go1.26.11 linux/amd64', 'node':'v25.2.0',
+                versions={'snyk':'1.2.3', 'go':'go version go1.26.12 linux/amd64', 'node':'v25.2.0',
                           'npm':'11.6.2', 'python':'Python 3.12.13', 'age':'v1.2.1'}
                 seen=[]
                 def capture(command, cwd, prefix, timeout, env=None):
@@ -437,11 +395,9 @@ class PolicyTests(unittest.TestCase):
                     self.assertEqual(self.policy.prepare(args, raw), failure is None)
                 state=self.policy.trial.load_report(raw/'state.json')
                 self.assertEqual(state['source_sha'], sha)
-                self.assertEqual(state['python_lock'], {'path':'scripts/security/snyk_policy_requirements.lock',
-                    'sha256':self.policy.file_digest(lock)})
-                install=next(cmd for cmd in seen if '--require-hashes' in cmd)
-                self.assertEqual([install[i+1] for i,item in enumerate(install) if item=='-r'],
-                    [lock, source/'infra/audit-lab/storage/requirements.txt'])
+                self.assertEqual(set(state['manifest_hashes']), set(self.policy.MANIFESTS))
+                self.assertFalse(any('pip' in cmd or 'venv' in cmd for cmd in seen))
+                self.assertEqual(sum(cmd[:2] == ['go', 'list'] for cmd in seen), 5)
                 self.assertEqual(state['preparation_complete'], failure is None)
                 npm=[command for command in seen if command[:2]==['npm', 'ci']]
                 self.assertEqual(len(npm), 2)
@@ -458,12 +414,11 @@ class PolicyTests(unittest.TestCase):
                 self.policy.trial.write_json(raw/'state.json', state)
                 with mock.patch.dict(os.environ, {'SNYK_TOKEN': 'synthetic-test-token'}), \
                      mock.patch.object(self.policy, 'verify_revisions', return_value={} if failure == 'manifest' else hashes), \
-                     mock.patch.object(self.policy.trial, 'verify_python_mirror'), \
                      mock.patch.object(self.policy.trial, 'verify_snyk_resolution', side_effect=ValueError('stale')), \
                      mock.patch.object(self.policy.trial, 'scan_projects', side_effect=AssertionError('scanner started')):
                     with self.assertRaises(ValueError): self.policy.scan(args, raw)
 
-    def test_shared_runner_scans_eight_with_ignore_policy_and_dev_flags(self):
+    def test_shared_runner_scans_seven_with_ignore_policy_and_dev_flags(self):
         trial = self.policy.trial
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory); raw=root/'raw'; raw.mkdir()
@@ -475,13 +430,13 @@ class PolicyTests(unittest.TestCase):
                 value=report(project); trial.write_json(output, value)
                 return 0
             recheck=mock.Mock()
-            with mock.patch.object(trial, 'python_resolver_command', return_value=root/'wrapper'), \
-                 mock.patch.object(trial, 'verify_python_mirror_files'), mock.patch.object(trial, 'capture', side_effect=scanner):
+            with mock.patch.object(trial, 'python_resolver_command', side_effect=AssertionError('unexpected pip resolver')), \
+                 mock.patch.object(trial, 'capture', side_effect=scanner):
                 rows=trial.scan_projects(root/'source', root/'scanner', raw, root/'python', root/'public',
                     projects=self.policy.PROJECTS, assessor=self.policy.assess, ignore_policy=True, verify_source=recheck,
                     attempt_binding='f'*64)
             self.assertEqual([row['path'] for row in rows], list(self.policy.PROJECTS))
-            self.assertEqual(recheck.call_count, 8)
+            self.assertEqual(recheck.call_count, 7)
             for index, row in enumerate(rows):
                 assessed=self.policy.application_report(raw, index, row['path'], row['attempts'], 'f'*64)
                 self.assertTrue(assessed['technically_complete'])
@@ -698,7 +653,7 @@ class PolicyTests(unittest.TestCase):
                     self.assertEqual(re.search(r'branches: \[(.*)\]', triggers)[1], ref)
                 self.assertNotIn('pull_request', workflow)
                 self.assertNotIn('continue-on-error', workflow)
-                self.assertIn('go-version: 1.26.11', workflow)
+                self.assertIn('go-version: 1.26.12', workflow)
                 self.assertNotIn('go-version-file:', workflow)
                 permissions = re.findall(r'^ *permissions:\n((?: +[^\n]+\n)+)', workflow, re.M)
                 self.assertEqual(workflow.count('permissions:'), 1)
@@ -761,7 +716,7 @@ class PolicyTests(unittest.TestCase):
                 result = subprocess.run(['/bin/bash', '-c', initializer], env=env, cwd=root, capture_output=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 env.update(line.split('=', 1) for line in output.read_text().splitlines())
-                self.addCleanup(shutil.rmtree, env['PUBLIC_PYTHON_ROOT'], ignore_errors=True)
+                self.assertNotIn('PUBLIC_PYTHON_ROOT', env)
                 private = Path(env['TRIAL_ROOT']); user = Path(env['NPM_CONFIG_USERCONFIG']); global_ = Path(env['NPM_CONFIG_GLOBALCONFIG'])
                 self.assertNotEqual(user, global_)
                 self.assertEqual(stat.S_IMODE(private.stat().st_mode), 0o700)
@@ -818,9 +773,7 @@ class LicenseControlTests(unittest.TestCase):
             scanner=scanner, sha='a'*40, control_sha='b'*40, public_root=root/'unused')
         state = {'source_sha': args.sha, 'control_sha': args.control_sha, 'preparation_complete': True,
             'manifests_unchanged': True, 'manifest_hashes': {'fixture': 'unchanged'}, 'projects': [],
-            'python_lock': {'path':'scripts/security/snyk_policy_requirements.lock',
-                'sha256':self.policy.file_digest(args.control/'scripts/security/snyk_policy_requirements.lock')},
-            'versions': {'snyk': '1.1308.4', 'go': 'go1.26.11', 'node': 'v25.2.0',
+            'versions': {'snyk': '1.1308.4', 'go': 'go1.26.12', 'node': 'v25.2.0',
                          'npm': '11.6.2', 'python': 'Python 3.12.13', 'age': 'v1.2.1'}}
         self.policy.initialize_controls(args, raw, state)
         self.policy.trial.write_json(raw/'state.json', state)
@@ -911,7 +864,7 @@ class LicenseControlTests(unittest.TestCase):
             with mock.patch.object(self.policy, 'CANARY_FIXTURE', fixture):
                 with self.assertRaises(ValueError): self.policy.load_control_fixture()
 
-    def test_verified_eight_project_policy_exit_contract(self):
+    def test_verified_seven_project_policy_exit_contract(self):
         for findings, expected in [(None, 0), ([issue()], 1), ([issue('critical')], 1),
                                    ([issue('medium', 'license')], 0), ([issue('high', 'license')], 1),
                                    ([issue('medium', 'license', license='Unknown')], 1),
@@ -921,7 +874,7 @@ class LicenseControlTests(unittest.TestCase):
                 args, raw, state=self.context(Path(directory)); self.complete(args, raw, state, findings)
                 with mock.patch.object(self.policy, 'verify_revisions', return_value=state['manifest_hashes']):
                     self.assertEqual(self.policy.evaluate(args, raw), expected)
-                    (raw/'project-7-attempt-1.json').unlink()
+                    (raw/f'project-{len(self.policy.PROJECTS) - 1}-attempt-1.json').unlink()
                     self.assertEqual(self.policy.evaluate(args, raw), 2)
 
     def test_missing_tampered_replayed_or_wrong_run_control_evidence_incomplete(self):
@@ -979,21 +932,16 @@ class LicenseControlTests(unittest.TestCase):
                 with mock.patch.object(self.policy, 'verify_revisions', return_value=state['manifest_hashes']):
                     self.assertEqual(self.policy.evaluate(args, raw), 2)
 
-    def test_scan_and_evaluation_reject_wrong_candidate_lock_provenance(self):
-        for change in ['old-lock', 'wrong-digest', 'missing']:
-            with self.subTest(change=change), tempfile.TemporaryDirectory() as directory, \
-                 mock.patch.dict(os.environ, {}, clear=True):
-                args, raw, state=self.context(Path(directory)); self.complete(args, raw, state)
-                if change=='old-lock': state['python_lock']['path']='scripts/diagnostics/snyk_runner_trial_requirements.lock'
-                elif change=='wrong-digest': state['python_lock']['sha256']='0'*64
-                else: state.pop('python_lock')
-                self.policy.trial.write_json(raw/'state.json', state)
-                with mock.patch.object(self.policy, 'verify_revisions', return_value=state['manifest_hashes']), \
-                     mock.patch.object(self.policy.trial, 'verify_python_mirror'), \
-                     mock.patch.object(self.policy, 'run_controls', side_effect=AssertionError('controls started')):
-                    with self.assertRaisesRegex(ValueError, 'Python lock preparation binding mismatch'):
-                        self.policy.scan(args, raw)
-                    self.assertEqual(self.policy.evaluate(args, raw), 2)
+    def test_scan_and_evaluation_reject_changed_lockfile(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {}, clear=True):
+            args, raw, state = self.context(Path(directory))
+            self.complete(args, raw, state)
+            changed = {**state['manifest_hashes'], 'tests/e2e/package-lock.json': '0'*64}
+            with mock.patch.object(self.policy, 'verify_revisions', return_value=changed), \
+                 mock.patch.object(self.policy, 'run_controls', side_effect=AssertionError('controls started')):
+                with self.assertRaisesRegex(ValueError, 'Scan preparation binding mismatch'):
+                    self.policy.scan(args, raw)
+                self.assertEqual(self.policy.evaluate(args, raw), 2)
 
     def test_scan_controls_precede_apps_and_negative_controls_stop_apps(self):
         for verified in (True, False):
@@ -1009,7 +957,6 @@ class LicenseControlTests(unittest.TestCase):
                     events.append('applications')
                     return [{'path':p, **self.policy.assess(report(p), 0, p)} for p in self.policy.PROJECTS]
                 with mock.patch.object(self.policy, 'verify_revisions', return_value=state['manifest_hashes']), \
-                     mock.patch.object(self.policy.trial, 'verify_python_mirror'), \
                      mock.patch.object(self.policy.trial, 'capture', side_effect=capture), \
                      mock.patch.object(self.policy.trial, 'scan_projects', side_effect=apps):
                     self.assertEqual(self.policy.scan(args, raw), verified)
@@ -1108,7 +1055,7 @@ class LicenseControlTests(unittest.TestCase):
                 evaluated=self.policy.evaluate_result(args, raw)
             summary=self.policy.public_summary(state, evaluated)
             self.assertEqual(summary['policy']['exit_code'], 0)
-            self.assertEqual(summary['policy']['dependency_count'], 24)
+            self.assertEqual(summary['policy']['dependency_count'], 3 * len(self.policy.PROJECTS))
             self.assertEqual(summary['policy']['blocking_license_records'], 0)
             self.assertEqual(summary['license_controls']['dependency_count'], 3)
             encoded=json.dumps(summary)

@@ -1,11 +1,9 @@
 package grpcserver
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	pb "github.com/wyiu/veyport/proto/veyport/v1"
 )
@@ -42,7 +40,7 @@ func TestStandardExecutionCheckedDispatchRequiresLiveCheckAndPreservesOneStart(t
 			if checked || s.StartAttempted() || s.DispatchChecked(func() error { return nil }) == nil {
 				t.Fatal("queueing invoked the sender check or allowed a second dispatch")
 			}
-			stream := &failingProtectedStream{executionTestStream: executionTestStream{sent: make(chan *pb.ExecutionHubMessage, 4)}}
+			stream := &faultingExecutionStream{executionTestStream: executionTestStream{sent: make(chan *pb.ExecutionHubMessage, 4)}}
 			stream.afterSend = func(msg *pb.ExecutionHubMessage) {
 				if msg.GetStart() != nil {
 					s.Cancel("synthetic completion")
@@ -67,86 +65,50 @@ func TestStandardExecutionCheckedDispatchRequiresLiveCheckAndPreservesOneStart(t
 }
 
 func TestExecutionQueuedStartRechecksLifecycleAfterAuthorization(t *testing.T) {
-	for _, mode := range []string{"standard", "protected"} {
-		for _, change := range []string{"cancel", "transport", "context", "closed-control", "replacement-control"} {
-			t.Run(mode+"/"+change, func(t *testing.T) {
-				ctx, cancel := context.WithCancel(context.Background())
-				defer cancel()
-				var s *ExecutionSession
-				if mode == "standard" {
-					s = executionReceiveSession(t)
-				} else {
-					s = protectedSession(t, []byte("synthetic input"))
-					if err := s.DispatchProtected([]byte("verified fixture"), time.Now().Add(time.Second).UnixMilli(), "2", bytes.NewReader([]byte("synthetic input")), func() error { return nil }); err != nil {
-						t.Fatal(err)
-					}
+	for _, change := range []string{"cancel", "transport", "context", "closed-control", "replacement-control"} {
+		t.Run(change, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			s := executionReceiveSession(t)
+			dispatch := <-s.start
+			checked := false
+			dispatch.beforeStart = func() error {
+				checked = true
+				switch change {
+				case "cancel":
+					s.Cancel("synthetic revocation")
+				case "transport":
+					close(s.transportDone)
+				case "context":
+					cancel()
+				case "closed-control":
+					s.connection.Close()
+				case "replacement-control":
+					s.registry.connections.Register(s.NodeID, &mockStream{})
 				}
-				dispatch := <-s.start
-				checked := false
-				dispatch.beforeStart = func() error {
-					checked = true
-					switch change {
-					case "cancel":
-						s.Cancel("synthetic revocation")
-					case "transport":
-						close(s.transportDone)
-					case "context":
-						cancel()
-					case "closed-control":
-						s.connection.Close()
-					case "replacement-control":
-						s.registry.connections.Register(s.NodeID, &mockStream{})
-					}
-					return nil
+				return nil
+			}
+			s.start <- dispatch
+			stream := &faultingExecutionStream{executionTestStream: executionTestStream{ctx: ctx, sent: make(chan *pb.ExecutionHubMessage, 8)}}
+			// Bound a failing implementation without running any command.
+			stream.afterSend = func(msg *pb.ExecutionHubMessage) {
+				if msg.GetStart() != nil {
+					cancel()
 				}
-				s.start <- dispatch
-				stream := &failingProtectedStream{executionTestStream: executionTestStream{ctx: ctx, sent: make(chan *pb.ExecutionHubMessage, 8)}}
-				// Bound a failing implementation without running any command.
-				stream.afterSend = func(msg *pb.ExecutionHubMessage) {
-					if msg.GetStart() != nil {
-						cancel()
-					}
+			}
+			_ = sendExecution(stream, s)
+			if !checked {
+				t.Fatal("queued dispatch did not reach the final authorization check")
+			}
+			if s.StartAttempted() {
+				t.Fatal("withdrawn lifecycle authority became a Start attempt")
+			}
+			close(stream.sent)
+			for msg := range stream.sent {
+				if msg.GetStart() != nil || msg.GetInput() != nil {
+					t.Fatal("sender emitted launch or input after authority withdrawal")
 				}
-				_ = sendExecution(stream, s)
-				if !checked {
-					t.Fatal("queued dispatch did not reach the final authorization check")
-				}
-				if s.StartAttempted() {
-					t.Fatal("withdrawn lifecycle authority became a Start attempt")
-				}
-				close(stream.sent)
-				for msg := range stream.sent {
-					if msg.GetStart() != nil || msg.GetInput() != nil {
-						t.Fatal("sender emitted launch or input after authority withdrawal")
-					}
-				}
-			})
-		}
-	}
-}
-
-func TestExecutionQueuedDispatchRejectsStaleControlBeforeProtectedTransfer(t *testing.T) {
-	script := []byte("synthetic input")
-	s := protectedSession(t, script)
-	checked := false
-	if err := s.DispatchProtected([]byte("verified fixture"), time.Now().Add(time.Second).UnixMilli(), "2", bytes.NewReader(script), func() error { checked = true; return nil }); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	stream := &failingProtectedStream{executionTestStream: executionTestStream{ctx: ctx, sent: make(chan *pb.ExecutionHubMessage, 8)}}
-	stream.afterSend = func(msg *pb.ExecutionHubMessage) {
-		if msg.GetAttached() != nil {
-			s.registry.connections.Register(s.NodeID, &mockStream{})
-		}
-		if msg.GetStart() != nil {
-			cancel()
-		}
-	}
-	if err := sendExecution(stream, s); err == nil {
-		t.Fatal("stale dispatch retained sender authority")
-	}
-	if checked || s.StartAttempted() || len(stream.sent) != 1 || (<-stream.sent).GetAttached() == nil {
-		t.Fatal("stale dispatch transferred protected input or attempted Start")
+			}
+		})
 	}
 }

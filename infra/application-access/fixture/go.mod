@@ -1,5 +1,5 @@
 module github.com/wyiu/veyport/application-fixture
 
-go 1.26.11
+go 1.26.12
 
-require golang.org/x/net v0.62.0
+require golang.org/x/net v0.64.0

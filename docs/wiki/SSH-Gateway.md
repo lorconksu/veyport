@@ -37,7 +37,7 @@ Veyport's SSH gateway lets an operator connect to a fleet server through the Hub
 
 That means:
 
-- The Hub is on the execution path and records command lifecycle metadata. Under Enhanced, a command starts only after its intent is preserved by the external receipt authority and encrypted archive.
+- The Hub is on the execution path and records command lifecycle metadata locally.
 - Interactive PTY and no-PTY execution use separate protocol paths; command streams have bounded buffering and explicit results.
 - Authorization and target identity are checked live. A valid SSH certificate does not grant terminal or command authority by itself.
 
@@ -48,8 +48,7 @@ current publication and qualification on the [release page](https://github.com/l
 and verify target agent support. This publication information is not new
 runtime qualification evidence. See [[CLI Automation]] for script examples
 and outcome handling.
-Standard command execution has no external audit-service dependency. Enhanced
-is opt-in and requires a qualified external receipt/archive configuration.
+Command execution has no external audit-service dependency.
 
 ![Overview diagram](../screenshots/diagram-ssh-gateway-d1757e51.png)
 
@@ -111,30 +110,19 @@ You get a full interactive PTY: full-screen editors, pagers, `htop`, and window 
 
 ```bash
 vey ssh web01 -- 'uname -a'
-# Standard profile only: Enhanced rejects arbitrary nonempty stdin.
 printf 'hello\n' | vey ssh web01 -- 'cat'
 ```
 
 Everything after `--` must be exactly one command-string argument. The CLI invokes
 OpenSSH directly; it does not execute the command through a local shell or join
 multiple arguments. It disables PTY allocation and interactive authentication.
-Without redirected input, stdin is EOF. Standard mode streams redirected stdin.
-
-In Enhanced mode the hub collects all stdin before preparation and admission.
-Only exact `bash -s`, `/bin/bash -s`, `sh -s`, or `/bin/sh -s` forms accept
-nonempty stdin. The whole script is limited to 16 MiB and 120 seconds, and is
-verified before any process starts. Other Enhanced commands must receive empty
-stdin. Script arguments and mixed script/data input are not supported. Standard
-accepts arbitrary streamed stdin.
-
+OpenSSH streams redirected input. Without redirected input, stdin is EOF.
 Stdout and stderr are separate binary-safe streams; their individual order is
 preserved, with no promised total ordering between the two. Remote exit status is
 propagated through SSH. Exit 255 can overlap a remote exit with a native SSH
 failure. Do not automatically retry after a connection loss or uncertain result.
-In Standard mode, preparation, admission, and execution transport failures return
-a diagnostic on stderr and a nonzero status to a responsive client. Enhanced
-mode provides this response after complete input collection; cancellation during
-collection may instead close the channel. Once finalization begins for an
+Preparation, admission, and execution transport failures return a diagnostic
+on stderr and a nonzero status to a responsive client. Once finalization begins for an
 accepted execution, final SSH response delivery and relay cleanup have a deadline
 of at most two seconds. The
 Hub closes the SSH connection if response delivery stalls; this also ends other
@@ -142,13 +130,8 @@ channels sharing that connection.
 Browser refresh does not cancel a command. Cancellation and live authority
 revocation are checked by the Hub's execution lifecycle, including immediately
 before `Start` is sent; they cannot recall a start already sent or guarantee
-that a process already starting has stopped. Remote output is not archived as
-command evidence.
-
-Enhanced evidence covers the exact submitted command or complete supported
-script, not every internal shell instruction, downloaded program, child-process
-action, or remote output. Command execution is not a sandbox and does not provide
-full host process telemetry.
+that a process already starting has stopped. The Hub records local execution
+metadata and excludes command contents, stdin, and remote output from history.
 
 ## Which OS account runs the shell?
 

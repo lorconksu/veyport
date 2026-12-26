@@ -18,3 +18,16 @@ def change_context_fields(test, state, changes):
         parent[path[-1]] = copy.deepcopy(value)
         expected[path] = value
     test.assertEqual(leaves(state), expected)
+
+
+def classic_after_ruby_retirement():
+    """Derive the reviewed change from the unchanged 2026-11-16 GitHub capture."""
+    import json
+    from pathlib import Path
+
+    capture = Path(__file__).parent / 'fixtures/github-main-protection-2022-11-28.json'
+    baseline = json.loads(capture.read_bytes())
+    status = baseline['required_status_checks']
+    status['contexts'].remove('Analyze (ruby)')
+    status['checks'].remove({'context': 'Analyze (ruby)', 'app_id': 15368})
+    return baseline

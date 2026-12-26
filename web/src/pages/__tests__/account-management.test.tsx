@@ -66,26 +66,19 @@ it('reactivates directly, waits for server confirmation and explains a remaining
   await waitFor(() => expect(mocks.api.mock.calls.filter(([path]) => path === '/users').length).toBeGreaterThan(1))
 })
 
-it('routes protected recovery to Security and keeps disabled enable separate', async () => {
-  mocks.actor = { id: 'admin', username: 'admin', role: 'admin', capabilities: ['operations.admin', 'security.read'] }
+it('blocks ordinary recovery for protected accounts and keeps disabled enable separate', async () => {
+  mocks.actor = { id: 'admin', username: 'admin', role: 'admin', capabilities: ['operations.admin'] }
   mocks.api.mockImplementation(async (path: string) => path === '/users' ? { users: [{ ...target, protected: true }, { ...target, id: 'disabled', username: 'disableduser', status: 'disabled' }] } : {})
   setup()
   await screen.findByText(target.username, { selector: 'td' })
-  expect(within(row()).getByRole('link', { name: 'Security approval required' })).toHaveAttribute('href', '/settings?tab=security')
+  expect(within(row()).getByText('Protected account. Recovery is unavailable here.')).toBeInTheDocument()
+  expect(within(row()).queryByRole('button', { name: 'Disable 2FA' })).not.toBeInTheDocument()
+  expect(within(row('disableduser')).getByRole('button', { name: 'Disable 2FA' })).toBeInTheDocument()
+  expect(within(row()).queryByRole('link')).not.toBeInTheDocument()
   expect(within(row()).queryByRole('button', { name: 'Reset password' })).not.toBeInTheDocument()
   expect(within(row()).queryByRole('button', { name: 'Reactivate' })).not.toBeInTheDocument()
   expect(within(row('disableduser')).getByRole('button', { name: 'Enable' })).toBeInTheDocument()
   expect(within(row('disableduser')).queryByRole('button', { name: 'Reactivate' })).not.toBeInTheDocument()
-})
-
-it('guides an enrolled operations administrator to a security officer when Security is unavailable', async () => {
-  mocks.actor = { id: 'admin', username: 'admin', role: 'admin', capabilities: ['operations.admin', 'security.bootstrap'] }
-  mocks.api.mockImplementation(async (path: string) => path === '/users' ? { users: [{ ...target, protected: true }] } : { governance_enrolled: true, profile: 'standard' })
-  setup()
-  await screen.findByText(target.username, { selector: 'td' })
-  expect(within(row()).getByText('Protected account. Contact a security officer for independently approved recovery.')).toBeInTheDocument()
-  expect(within(row()).queryByRole('link')).not.toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: 'Security', exact: true })).not.toBeInTheDocument()
 })
 
 it('keeps the reset secret out of caches, copies only explicitly and discards on close', async () => {

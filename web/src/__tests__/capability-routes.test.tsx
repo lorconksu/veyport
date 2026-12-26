@@ -18,7 +18,7 @@ afterEach(() => { window.history.replaceState({}, '', '/') })
 it.each([
   ['viewer', ['audit.read'], true],
   ['admin', [], false],
-  ['viewer', ['security.read'], false],
+  ['viewer', ['nodes.read'], false],
 ] as const)('actual audit route honors server capabilities for %s / %j', async (role, capabilities, allowed) => {
   mockUseAuth.mockReturnValue({
     user: { id: 'u', username: 'principal', role, capabilities: [...capabilities], email: '', totp_enabled: true, avatar: null, created_at: '', updated_at: '' },

@@ -26,7 +26,6 @@ export interface ExecutionPreparation {
 
 export interface ExecutionView {
   id: string
-  enhanced: boolean
   actor_id: string
   actor_name: string
   actor_provider: string
@@ -37,19 +36,12 @@ export interface ExecutionView {
   requested_user: string
   command_sha256: string
   command_length: number
-  script_sha256?: string
-  script_length: number
   policy_version: string
-  policy_sha256: string
   state: string
   evidence_state: string
   exit_code?: number
   signal?: string
   preparation: ExecutionPreparation | null
-  originals: OriginalKind[]
-  admission_event_id?: string
-  admission_record_sha256?: string
-  admission_disposition?: string
   created_at: string
   updated_at: string
   finished_at?: string
@@ -69,31 +61,4 @@ export interface ExecutionsPage {
   total: number
   limit: number
   offset: number
-}
-
-export type OriginalKind = 'envelope' | 'script'
-
-export interface OriginalRequest {
-  purpose: string
-  records: [OriginalKind]
-}
-
-export interface OriginalDescriptor {
-  kind: OriginalKind
-  event_id: string
-  sha256: string
-  bytes: number
-  version_id: string
-}
-
-export interface OriginalPreview {
-  action: 'audit.original.read'
-  digest: string
-  records: OriginalDescriptor[]
-}
-
-export interface OriginalHandle {
-  handle: string
-  expires_at: string
-  download_url: string
 }

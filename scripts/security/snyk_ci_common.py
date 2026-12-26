@@ -190,8 +190,8 @@ def validate_summary(raw, source_sha, control_sha):
             'policy', 'license_controls', 'processing_status'} and summary['source_sha'] == source_sha
             and summary['control_sha'] == control_sha)
     versions = summary['versions']
-    require(type(versions) is dict and set(versions) == set(policy.trial.VERSION_PATTERNS))
-    for key, pattern in policy.trial.VERSION_PATTERNS.items():
+    require(type(versions) is dict and set(versions) == set(policy.VERSION_PATTERNS))
+    for key, pattern in policy.VERSION_PATTERNS.items():
         require(type(versions[key]) is str and (versions[key] == 'unavailable' or re.fullmatch(pattern, versions[key])))
     require(versions['go'] in ('go'+policy.GO_VERSION, 'unavailable'))
     controls = summary['license_controls']

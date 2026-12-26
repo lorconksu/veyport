@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"os"
 	"os/exec"
@@ -23,7 +22,6 @@ import (
 
 	"github.com/wyiu/veyport/agent/internal/executionidentity"
 	"github.com/wyiu/veyport/agent/internal/sessionlimit"
-	"github.com/wyiu/veyport/proto/protectedinput"
 	pb "github.com/wyiu/veyport/proto/veyport/v1"
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
@@ -46,23 +44,15 @@ type Config struct {
 	PreparationTTL  time.Duration
 	TermGrace       time.Duration
 	BlockedConsumer time.Duration
-	Spool           protectedinput.Store
 }
 type preparation struct {
-	response       *pb.ExecutionPrepared
-	identity       *executionidentity.Identity
-	command        string
-	runAsUser      string
-	timer          *time.Timer
-	attached       bool
-	launchCancel   context.CancelFunc
-	enhanced       bool
-	scriptHash     []byte
-	scriptLength   uint64
-	scriptOffset   uint64
-	scriptComplete bool
-	script         protectedinput.File
-	scriptDigest   hash.Hash
+	response     *pb.ExecutionPrepared
+	identity     *executionidentity.Identity
+	command      string
+	runAsUser    string
+	timer        *time.Timer
+	attached     bool
+	launchCancel context.CancelFunc
 }
 type Manager struct {
 	mu                  sync.Mutex
@@ -77,7 +67,6 @@ type Manager struct {
 	launchWG            sync.WaitGroup
 	runs                map[string]*Run
 	closed              bool
-	spool               protectedinput.Store
 }
 
 func NewManager(cfg Config) (*Manager, error) {
@@ -103,7 +92,7 @@ func NewManager(cfg Config) (*Manager, error) {
 	if cfg.BlockedConsumer <= 0 {
 		cfg.BlockedConsumer = time.Minute
 	}
-	return &Manager{nodeID: cfg.NodeID, bootID: boot, journal: cfg.Journal, budget: cfg.Budget, resolve: cfg.Resolve, ttl: cfg.PreparationTTL, grace: cfg.TermGrace, blocked: cfg.BlockedConsumer, spool: cfg.Spool, prepared: make(map[string]*preparation), pending: make(map[string]bool), launching: make(map[string]*preparation), runs: make(map[string]*Run)}, nil
+	return &Manager{nodeID: cfg.NodeID, bootID: boot, journal: cfg.Journal, budget: cfg.Budget, resolve: cfg.Resolve, ttl: cfg.PreparationTTL, grace: cfg.TermGrace, blocked: cfg.BlockedConsumer, prepared: make(map[string]*preparation), pending: make(map[string]bool), launching: make(map[string]*preparation), runs: make(map[string]*Run)}, nil
 }
 func randomID() (string, error) {
 	var data [32]byte
@@ -113,7 +102,7 @@ func randomID() (string, error) {
 	return hex.EncodeToString(data[:]), nil
 }
 func (m *Manager) Capabilities() *pb.ExecutionCapabilities {
-	return &pb.ExecutionCapabilities{ProtocolVersion: 1, StandardExec: true, ProtectedScript: m.spool != nil && m.spool.Ready() == nil, BootId: m.bootID}
+	return &pb.ExecutionCapabilities{ProtocolVersion: 1, StandardExec: true, BootId: m.bootID}
 }
 func normalizeLimits(limits *pb.ExecutionLimits) (*pb.ExecutionLimits, error) {
 	result := &pb.ExecutionLimits{MaxFrameBytes: MaxFrameBytes, MaxBufferBytes: MaxBufferBytes, RuntimeSeconds: 3600, TermGraceSeconds: 5, BlockedConsumerSeconds: 60}
@@ -139,16 +128,9 @@ func (m *Manager) Prepare(req *pb.ExecutionPrepare) *pb.ExecutionPrepared {
 	if req.ExecutionId == "" || len(req.ExecutionId) > 128 || req.NodeId != m.nodeID {
 		return fail(fmt.Errorf("invalid execution ownership"))
 	}
-	interpreter := ScriptInterpreter(req.Command)
-	if req.Enhanced {
-		if m.spool == nil || m.spool.Ready() != nil {
-			return fail(fmt.Errorf("protected encrypted input storage unavailable"))
-		}
-		if req.ScriptLength > protectedinput.MaxScriptBytes || (interpreter != "" && len(req.ScriptSha256) != sha256.Size) || (interpreter == "" && (len(req.ScriptSha256) != 0 || req.ScriptLength != 0)) {
-			return fail(fmt.Errorf("invalid protected script binding"))
-		}
-	} else if len(req.ScriptSha256) != 0 || req.ScriptLength != 0 {
-		return fail(fmt.Errorf("script binding requires protected admission"))
+	// Reject legacy protected requests before reserving a slot. Never run them as ordinary commands.
+	if req.Enhanced || len(req.ScriptSha256) != 0 || req.ScriptLength != 0 {
+		return fail(fmt.Errorf("protected execution is unsupported"))
 	}
 	if req.Command == "" || len(req.Command) > MaxCommandBytes || !utf8.ValidString(req.Command) || strings.IndexByte(req.Command, 0) >= 0 {
 		return fail(fmt.Errorf("invalid execution command"))
@@ -188,12 +170,6 @@ func (m *Manager) Prepare(req *pb.ExecutionPrepare) *pb.ExecutionPrepared {
 	if err != nil {
 		return fail(err)
 	}
-	if req.Enhanced && interpreter != "" {
-		identity, err = withInterpreter(identity, interpreter)
-		if err != nil {
-			return fail(err)
-		}
-	}
 	prepID, err := randomID()
 	if err != nil {
 		return fail(err)
@@ -214,14 +190,7 @@ func (m *Manager) Prepare(req *pb.ExecutionPrepare) *pb.ExecutionPrepared {
 	if _, exists := m.runs[req.ExecutionId]; exists {
 		return fail(ErrAlreadyClaimed)
 	}
-	p := &preparation{response: response, identity: identity, command: req.Command, runAsUser: req.RunAsUser, enhanced: req.Enhanced, scriptHash: append([]byte(nil), req.ScriptSha256...), scriptLength: req.ScriptLength, scriptComplete: !req.Enhanced || interpreter == ""}
-	if req.Enhanced && interpreter != "" {
-		p.script, err = m.spool.Create()
-		if err != nil {
-			return fail(fmt.Errorf("protected encrypted input storage unavailable"))
-		}
-		p.scriptDigest = sha256.New()
-	}
+	p := &preparation{response: response, identity: identity, command: req.Command, runAsUser: req.RunAsUser}
 	m.prepared[req.ExecutionId] = p
 	installed = true
 	p.timer = time.AfterFunc(m.ttl, func() { m.expire(req.ExecutionId, p) })
@@ -232,9 +201,6 @@ func (m *Manager) expire(id string, p *preparation) {
 	defer m.mu.Unlock()
 	if m.prepared[id] == p {
 		delete(m.prepared, id)
-		if p.script != nil {
-			_ = p.script.Close()
-		}
 		m.budget.Release()
 	}
 }
@@ -299,12 +265,7 @@ func (m *Manager) Start(ctx context.Context, start *pb.ExecutionStart) (*Run, er
 		m.mu.Unlock()
 		return nil, fmt.Errorf("execution admission binding mismatch")
 	}
-	if p.enhanced {
-		if len(start.AdmissionReceipt) == 0 || len(start.AdmissionReceipt) > 16<<10 || !p.scriptComplete || start.AdmissionExpiresUnixMilli <= time.Now().UnixMilli() || start.AdmissionExpiresUnixMilli > binding.ExpiresUnixMilli {
-			m.mu.Unlock()
-			return nil, fmt.Errorf("complete protected input and admission required")
-		}
-	} else if len(start.AdmissionReceipt) != 0 || start.AdmissionExpiresUnixMilli != 0 {
+	if len(start.AdmissionReceipt) != 0 || start.AdmissionExpiresUnixMilli != 0 {
 		m.mu.Unlock()
 		return nil, fmt.Errorf("unexpected protected admission")
 	}
@@ -321,9 +282,6 @@ func (m *Manager) Start(ctx context.Context, start *pb.ExecutionStart) (*Run, er
 		delete(m.launching, binding.ExecutionId)
 		m.mu.Unlock()
 		if !launched {
-			if p.script != nil {
-				_ = p.script.Close()
-			}
 			launchCancel()
 			m.budget.Release()
 		}
@@ -331,9 +289,6 @@ func (m *Manager) Start(ctx context.Context, start *pb.ExecutionStart) (*Run, er
 	}()
 	ctx = launchCtx
 	identity, err := m.resolve(p.runAsUser, p.identity.Cwd)
-	if err == nil && p.enhanced && ScriptInterpreter(p.command) != "" {
-		identity, err = withInterpreter(identity, ScriptInterpreter(p.command))
-	}
 	if err != nil || !bytes.Equal(identity.Digest(), p.identity.Digest()) {
 		return nil, fmt.Errorf("prepared operating-system identity changed")
 	}
@@ -345,7 +300,7 @@ func (m *Manager) Start(ctx context.Context, start *pb.ExecutionStart) (*Run, er
 	}
 	launchAuthorityValid := func() bool {
 		now := time.Now().UnixMilli()
-		return ctx.Err() == nil && now < binding.ExpiresUnixMilli && (!p.enhanced || now < start.AdmissionExpiresUnixMilli)
+		return ctx.Err() == nil && now < binding.ExpiresUnixMilli
 	}
 	if !launchAuthorityValid() {
 		result := &pb.ExecutionResult{Binding: binding, State: "launch_failed", Reason: "execution authority expired or cancelled before launch"}
@@ -353,21 +308,6 @@ func (m *Manager) Start(ctx context.Context, start *pb.ExecutionStart) (*Run, er
 		return nil, fmt.Errorf("execution cancelled or expired before launch")
 	}
 	cmd := exec.Command(p.identity.Shell, "-c", p.command)
-	if p.enhanced && ScriptInterpreter(p.command) != "" {
-		cmd = exec.Command(p.identity.Shell, "-s")
-	}
-	var scriptReader io.ReadCloser
-	if p.script != nil {
-		scriptReader, err = p.script.Open()
-		if err != nil {
-			return nil, fmt.Errorf("protected input unavailable before launch")
-		}
-		defer func() {
-			if !launched {
-				_ = scriptReader.Close()
-			}
-		}()
-	}
 	cmd.Dir = p.identity.Cwd
 	cmd.Env = p.identity.Env()
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: p.identity.CredentialForExecution()}
@@ -412,7 +352,7 @@ func (m *Manager) Start(ctx context.Context, start *pb.ExecutionStart) (*Run, er
 		return nil, fmt.Errorf("launch outcome could not be durably recorded")
 	}
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(p.response.Limits.RuntimeSeconds)*time.Second)
-	r := &Run{enhanced: p.enhanced, script: p.script, scriptReader: scriptReader, scriptLength: p.scriptLength, scriptHash: append([]byte(nil), p.scriptHash...), binding: proto.Clone(binding).(*pb.ExecutionBinding), cmd: cmd, stdin: stdin, stdout: stdout, stderr: stderr, input: make(chan inputFrame, queueFrames), output: make(chan *pb.ExecutionAgentMessage, queueFrames), ctx: runCtx, cancel: func() { cancel(); launchCancel() }, done: make(chan struct{}), processExited: make(chan struct{}), inputStopped: make(chan struct{}), manager: m, grace: m.grace, blocked: m.blocked}
+	r := &Run{binding: proto.Clone(binding).(*pb.ExecutionBinding), cmd: cmd, stdin: stdin, stdout: stdout, stderr: stderr, input: make(chan inputFrame, queueFrames), output: make(chan *pb.ExecutionAgentMessage, queueFrames), ctx: runCtx, cancel: func() { cancel(); launchCancel() }, done: make(chan struct{}), processExited: make(chan struct{}), inputStopped: make(chan struct{}), manager: m, grace: m.grace, blocked: m.blocked}
 	m.mu.Lock()
 	m.runs[binding.ExecutionId] = r
 	m.mu.Unlock()
@@ -434,9 +374,6 @@ func (m *Manager) Cancel(cancel *pb.ExecutionCancel) error {
 		}
 		p.timer.Stop()
 		delete(m.prepared, cancel.Binding.ExecutionId)
-		if p.script != nil {
-			_ = p.script.Close()
-		}
 		m.budget.Release()
 		m.mu.Unlock()
 		return nil
@@ -474,9 +411,6 @@ func (m *Manager) Close() {
 	for id, p := range m.prepared {
 		p.timer.Stop()
 		delete(m.prepared, id)
-		if p.script != nil {
-			_ = p.script.Close()
-		}
 		m.budget.Release()
 	}
 	for _, p := range m.launching {
@@ -525,18 +459,11 @@ type Run struct {
 	inputMu                        sync.Mutex
 	inputSequence                  uint64
 	inputClosed                    bool
-	enhanced                       bool
-	script                         protectedinput.File
-	scriptReader                   io.ReadCloser
-	scriptLength                   uint64
-	scriptHash                     []byte
-	scriptReaderClose              sync.Once
 	cancelOnce                     sync.Once
 	reasonMu                       sync.Mutex
 	reason                         string
 	integrityMu                    sync.Mutex
 	stdoutComplete, stderrComplete bool
-	protectedInputFailed           bool
 }
 
 func (r *Run) Messages() <-chan *pb.ExecutionAgentMessage { return r.output }
@@ -544,7 +471,7 @@ func (r *Run) Done() <-chan struct{}                      { return r.done }
 func (r *Run) Input(data *pb.ExecutionData) error {
 	r.inputMu.Lock()
 	defer r.inputMu.Unlock()
-	if r.enhanced || data == nil || r.inputClosed || data.Sequence != r.inputSequence || len(data.Data) > MaxFrameBytes {
+	if data == nil || r.inputClosed || data.Sequence != r.inputSequence || len(data.Data) > MaxFrameBytes {
 		return fmt.Errorf("invalid execution input sequence or frame")
 	}
 	frame := inputFrame{data: append([]byte(nil), data.Data...)}
@@ -586,7 +513,7 @@ func (r *Run) Input(data *pb.ExecutionData) error {
 func (r *Run) InputEOF(eof *pb.ExecutionInputEOF) error {
 	r.inputMu.Lock()
 	defer r.inputMu.Unlock()
-	if r.enhanced || eof == nil || r.inputClosed || eof.Sequence != r.inputSequence {
+	if eof == nil || r.inputClosed || eof.Sequence != r.inputSequence {
 		return fmt.Errorf("invalid execution input EOF")
 	}
 	select {
@@ -624,14 +551,6 @@ func (r *Run) InputEOF(eof *pb.ExecutionInputEOF) error {
 func (r *Run) inputLoop() {
 	defer close(r.inputStopped)
 	defer r.stdin.Close()
-	if r.enhanced {
-		if r.scriptReader != nil {
-			defer r.closeScriptReader()
-			defer r.script.Close()
-			r.copyProtectedInput()
-		}
-		return
-	}
 	for {
 		select {
 		case frame := <-r.input:
@@ -649,66 +568,6 @@ func (r *Run) inputLoop() {
 	}
 }
 
-func (r *Run) closeScriptReader() {
-	if r.scriptReader != nil {
-		r.scriptReaderClose.Do(func() { _ = r.scriptReader.Close() })
-	}
-}
-
-// Sealing and the pre-launch hash check do not guarantee that the backing
-// encrypted file remains readable. A source fault must stop owned work and
-// survive in its result, even when a valid prefix has already had effects.
-// A shell deliberately closing stdin is different: its real exit is valid and
-// does not require it to consume every admitted byte.
-func (r *Run) copyProtectedInput() {
-	digest := sha256.New()
-	var length uint64
-	buf := make([]byte, MaxFrameBytes)
-	emptyReads := 0
-	fail := func() {
-		r.integrityMu.Lock()
-		r.protectedInputFailed = true
-		r.integrityMu.Unlock()
-		r.Cancel("protected_input_incomplete")
-	}
-	for {
-		n, readErr := r.scriptReader.Read(buf)
-		if n > 0 {
-			emptyReads = 0
-			length += uint64(n)
-			_, _ = digest.Write(buf[:n])
-		} else if readErr == nil {
-			emptyReads++
-		}
-		if r.ctx.Err() != nil {
-			return
-		}
-		if errors.Is(readErr, os.ErrClosed) || errors.Is(readErr, io.ErrClosedPipe) {
-			select {
-			case <-r.processExited:
-				return // A completed shell does not need to consume its unread tail.
-			default:
-			}
-		}
-		if (readErr != nil && !errors.Is(readErr, io.EOF)) || length > r.scriptLength || emptyReads >= 100 || (errors.Is(readErr, io.EOF) && (length != r.scriptLength || !bytes.Equal(digest.Sum(nil), r.scriptHash))) {
-			fail()
-			return
-		}
-		if n > 0 {
-			written, err := r.stdin.Write(buf[:n])
-			if err != nil {
-				return
-			}
-			if written != n {
-				fail()
-				return
-			}
-		}
-		if errors.Is(readErr, io.EOF) {
-			return
-		}
-	}
-}
 func (r *Run) Cancel(reason string) {
 	r.cancelOnce.Do(func() {
 		if reason == "" || len(reason) > 128 || !utf8.ValidString(reason) || strings.IndexByte(reason, 0) >= 0 {
@@ -885,7 +744,6 @@ func (r *Run) lifecycle() {
 		select {
 		case <-r.ctx.Done():
 			r.terminate()
-			r.closeScriptReader()
 			_ = r.stdin.Close()
 			_ = r.stdout.Close()
 			_ = r.stderr.Close()
@@ -911,14 +769,6 @@ func (r *Run) lifecycle() {
 	waitErr := r.cmd.Wait()
 	r.signalMu.Unlock()
 	<-watcherDone
-	if r.enhanced {
-		// Closing a process's stdin releases any pending write. Wait for the
-		// source outcome before persisting the process result so a quick exit
-		// cannot race a truncated or failed protected-input read.
-		_ = r.stdin.Close()
-		r.closeScriptReader()
-		<-r.inputStopped
-	}
 	result := &pb.ExecutionResult{Binding: r.binding, State: "exited", ExitCode: 0, StdoutComplete: r.stdoutComplete, StderrComplete: r.stderrComplete}
 	if backgroundCleaned {
 		result.Reason = "background_descendants_terminated"
@@ -945,13 +795,6 @@ func (r *Run) lifecycle() {
 		if result.Reason == "" {
 			result.Reason = "runtime_or_transport_expired"
 		}
-	}
-	r.integrityMu.Lock()
-	inputFailed := r.protectedInputFailed
-	r.integrityMu.Unlock()
-	if inputFailed {
-		result.State = "cancelled"
-		result.Reason = "protected_input_incomplete"
 	}
 	if !result.StdoutComplete || !result.StderrComplete {
 		if result.State == "exited" {

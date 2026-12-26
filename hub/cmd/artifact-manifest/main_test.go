@@ -12,12 +12,7 @@ import (
 
 func fixtureArtifacts(t *testing.T, dir string) {
 	t.Helper()
-	names := []string{"veyport"}
-	for _, name := range []string{"veyport-agent", "veyport-audit-ingest", "veyport-audit-export"} {
-		for _, arch := range []string{"amd64", "arm64"} {
-			names = append(names, name+"-linux-"+arch)
-		}
-	}
+	names := []string{"veyport", "veyport-agent-linux-amd64", "veyport-agent-linux-arm64"}
 	for _, system := range []string{"linux", "darwin"} {
 		for _, arch := range []string{"amd64", "arm64"} {
 			names = append(names, "vey-"+system+"-"+arch)

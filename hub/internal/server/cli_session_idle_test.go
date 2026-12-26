@@ -119,29 +119,6 @@ func TestCLITouchIntervalUsesIndependentConfiguredLimit(t *testing.T) {
 	assertSessionError(t, s.sessionAccessError(claimsFor(sess.ID)), session.MsgExpired, "configured CLI idle")
 }
 
-func TestOriginalAuthorityUsesStoredCLIIdle(t *testing.T) {
-	h := newOriginalHTTP(t, nil)
-	for _, tc := range []struct {
-		name, kind string
-		gap        time.Duration
-		wantOK     bool
-	}{
-		{"cli20m", model.SessionKindCLI, 20 * time.Minute, true},
-		{"cli46m", model.SessionKindCLI, 46 * time.Minute, false},
-		{"web20m", model.SessionKindWeb, 20 * time.Minute, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := h.s.store.DB().Exec("UPDATE sessions SET kind=?,user_agent='vey/spoof',last_seen_at=? WHERE id=?", tc.kind, h.clock.Now().Add(-tc.gap).Format("2006-01-02 15:04:05"), h.sid); err != nil {
-				t.Fatal(err)
-			}
-			_, _, err := h.s.originalAuthority("original-reader", h.sid, nil)
-			if (err == nil) != tc.wantOK {
-				t.Fatalf("original authority=%v, wantOK=%v", err, tc.wantOK)
-			}
-		})
-	}
-}
-
 // Invoke the handler after authentication to prove its registration-time
 // authority check also selects the persisted kind before sending to the agent.
 func TestCLITerminalRegistrationUsesStoredIdlePolicy(t *testing.T) {

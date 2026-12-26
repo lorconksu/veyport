@@ -16,7 +16,7 @@ func TestExecutionSenderReportsExactTransportFailureBoundary(t *testing.T) {
 			s := executionReceiveSession(t)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			stream := &failingProtectedStream{executionTestStream: executionTestStream{ctx: ctx, sent: make(chan *pb.ExecutionHubMessage, 4)}}
+			stream := &faultingExecutionStream{executionTestStream: executionTestStream{ctx: ctx, sent: make(chan *pb.ExecutionHubMessage, 4)}}
 			stream.fail = func(msg *pb.ExecutionHubMessage) error {
 				if (phase == "attached" && msg.GetAttached() != nil) || (phase == "start" && msg.GetStart() != nil) || (phase == "stdin" && msg.GetInput() != nil) {
 					return io.ErrClosedPipe

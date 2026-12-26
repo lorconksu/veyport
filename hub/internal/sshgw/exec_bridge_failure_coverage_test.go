@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wyiu/veyport/hub/internal/authorization"
 	"github.com/wyiu/veyport/hub/internal/grpcserver"
 	"github.com/wyiu/veyport/hub/internal/model"
 	pb "github.com/wyiu/veyport/proto/veyport/v1"
@@ -159,11 +158,10 @@ func TestExecBridgeFailureBoundariesPreserveClaimsAndCleanup(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			policy, err := authorization.New(f.store).PolicyForExecution(testUserID, testServerID)
-			if err != nil {
+			if err := f.store.CheckStandardAudit(); err != nil {
 				t.Fatal(err)
 			}
-			p := execParams{user: u, policy: policy, bridgeParams: bridgeParams{serverID: testServerID, serverName: testServerName, userID: testUserID, username: testUsername, remoteIP: "127.0.0.1"}}
+			p := execParams{user: u, bridgeParams: bridgeParams{serverID: testServerID, serverName: testServerName, userID: testUserID, username: testUsername, remoteIP: "127.0.0.1"}}
 			p.session, err = executions.Register(testServerID, "bridge-fault", testUserID, "", []byte(command))
 			if err != nil {
 				t.Fatal(err)

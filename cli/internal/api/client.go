@@ -56,8 +56,7 @@ type Client struct {
 	HTTP *http.Client
 
 	// MaxResponseBytes optionally bounds decoded successful responses. Zero
-	// retains the existing streaming/default behavior; security commands set
-	// a finite limit before using this client.
+	// retains the existing streaming/default behavior.
 	MaxResponseBytes int64
 }
 
