@@ -10,7 +10,7 @@ from unittest.mock import patch
 import sync
 
 
-def archive_fixture(overrides=None, extra=None, targets=('veyport',)):
+def archive_fixture(overrides=None, extra=None, targets=('veyport',), extra_checksum=None):
     revision = 'a' * 40
     files = {'reports/build-artifact-manifest.json': json.dumps({'version': '1.2.3', 'revision': revision}).encode()}
     published = []
@@ -22,6 +22,8 @@ def archive_fixture(overrides=None, extra=None, targets=('veyport',)):
         files[f'reports/{target}.scan-binding.json'] = json.dumps({'version': '1.2.3', 'revision': revision, 'published_index_digest': image_digest}).encode()
     files['published-images.txt'] = '\n'.join(published).encode()
     files['DELIVERY_SHA256SUMS'] = '\n'.join(hashlib.sha256(v).hexdigest() + '  ' + k for k, v in files.items() if k.startswith('reports/')).encode()
+    if extra_checksum:
+        files['DELIVERY_SHA256SUMS'] += b'\n' + b'a' * 64 + b'  ' + extra_checksum.encode()
     files.update(overrides or {})
     stream = io.BytesIO()
     with tarfile.open(fileobj=stream, mode='w:gz') as tar:
@@ -55,6 +57,21 @@ class EvidenceTests(unittest.TestCase):
                      archive_fixture({'published-images.txt': b'docker.io/yiucloud/veyport@sha256:' + b'b' * 64}, targets=targets)):
             with self.assertRaises(sync.IntegrationError):
                 sync.evidence(data, sync.digest(data), 'v1.2.3')
+
+    def test_legacy_image_traces_require_all_historical_reports(self):
+        for target in ('audit-ingest', 'audit-export'):
+            for name in (f'{target}.oci.tar', f'reports/{target}.digest', f'reports/{target}.native.manifest.json'):
+                for source in ('archive', 'checksum'):
+                    with self.subTest(name=name, source=source):
+                        data = (archive_fixture(extra=tarfile.TarInfo(name)) if source == 'archive'
+                                else archive_fixture(extra_checksum=name))
+                        with self.assertRaisesRegex(sync.IntegrationError, 'Historical release evidence'):
+                            sync.evidence(data, sync.digest(data), 'v1.2.3')
+
+    def test_legacy_image_detection_requires_exact_names_and_prefixes(self):
+        data = archive_fixture(extra=tarfile.TarInfo('reports/audit-ingestion.digest'),
+                               extra_checksum='audit-export.oci.tar.backup')
+        self.assertEqual(sync.evidence(data, sync.digest(data), 'v1.2.3')[-1], ('veyport',))
 
     def test_outer_digest_required(self):
         data = archive_fixture()

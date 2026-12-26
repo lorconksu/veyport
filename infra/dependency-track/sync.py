@@ -104,10 +104,12 @@ def evidence(data, expected_digest, tag):
         if not match or match[2] in checksums:
             raise IntegrationError('Malformed or duplicate evidence checksum')
         checksums[match[2]] = match[1]
-    # A checksum entry still requires the corresponding report, even when
-    # every legacy report has been stripped from the archive.
+    # An OCI archive or any image report can survive removal of all four
+    # historical SPDX and binding reports. Check both inventories.
+    legacy_archives = {f'{target}.oci.tar' for target in LEGACY_TARGETS[1:]}
+    legacy_reports = tuple(f'reports/{target}.' for target in LEGACY_TARGETS[1:])
     targets = TARGETS
-    if historical.intersection(found) or historical.intersection(checksums):
+    if any(name in legacy_archives or name.startswith(legacy_reports) for name in seen.union(checksums)):
         if not historical.issubset(found):
             raise IntegrationError('Historical release evidence is incomplete')
         targets = LEGACY_TARGETS
