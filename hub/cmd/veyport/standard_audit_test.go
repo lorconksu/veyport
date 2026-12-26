@@ -15,6 +15,12 @@ func TestServerChecksLegacyEnrollmentBeforeOpeningDatabase(t *testing.T) {
 	defer func() { os.Args, flag.CommandLine = originalArgs, originalFlags }()
 	db := filepath.Join(t.TempDir(), "new.db")
 	state := t.TempDir()
+	if err := os.Chmod(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "installation-id"), []byte("legacy-id"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(state, "enhanced-enrollment.json"), []byte("legacy"), 0600); err != nil {
 		t.Fatal(err)
 	}

@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"syscall"
 )
 
 var ErrPolicyIntegrity = errors.New("standalone Standard audit state could not be verified. Preserve the database and use a compatible Hub for prior Enhanced or pending policies")
@@ -61,10 +64,45 @@ func (s *Store) checkLegacyEnrollment() error {
 		if err != nil || !info.IsDir() {
 			return fmt.Errorf("%w: cannot verify security directory %q", ErrPolicyIntegrity, dir.path)
 		}
-		marker := filepath.Join(dir.path, "enhanced-enrollment.json")
-		if _, err := os.Lstat(marker); !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("%w: check enrollment marker %q", ErrPolicyIntegrity, marker)
+		if err := dir.checkEnrollment(); err != nil {
+			return fmt.Errorf("%w: cannot verify legacy security state in %q", ErrPolicyIntegrity, dir.path)
 		}
+	}
+	return nil
+}
+
+// The previous Hub created one private ID, with this exact syntax, before
+// any enrollment. Verify it and the marker relative to the same open directory.
+// No new identity may be created if a restored installation lost its volume.
+var legacyInstallationID = regexp.MustCompile("^[A-Za-z0-9_.:-]{1,128}$")
+
+func (dir legacySecurityDir) checkEnrollment() error {
+	root, err := os.OpenRoot(dir.path)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if dir.required {
+		info, err := root.Stat(".")
+		if err != nil || info.Mode().Perm()&0077 != 0 {
+			return ErrPolicyIntegrity
+		}
+		f, err := root.OpenFile("installation-id", os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		info, err = f.Stat()
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+			return ErrPolicyIntegrity
+		}
+		raw, err := io.ReadAll(io.LimitReader(f, 129))
+		if err != nil || !legacyInstallationID.Match(raw) {
+			return ErrPolicyIntegrity
+		}
+	}
+	if _, err := root.Lstat("enhanced-enrollment.json"); !errors.Is(err, os.ErrNotExist) {
+		return ErrPolicyIntegrity
 	}
 	return nil
 }
@@ -110,11 +148,17 @@ func verifyStandardPolicy(ctx context.Context, q securityQuerier) error {
 
 // Check once at open for archived execution or original-access state, including
 // a partial restore that lost its policy history. Avoid scanning executions in
-// the per-frame terminal check.
+// the per-frame terminal check. Out-of-scope jobs were marked enhanced=0
+// but still captured the installation's numeric policy version. A value of 1
+// or the older standard-v1 default is compatible with standalone operation.
 func (s *Store) checkLegacyEvidence() error {
 	var evidence bool
 	err := s.db.QueryRow(`SELECT
- EXISTS(SELECT 1 FROM executions WHERE enhanced<>0)
+ EXISTS(SELECT 1 FROM executions WHERE enhanced<>0
+    OR CAST(policy_version AS INTEGER)>1
+    OR admission_event_id<>'' OR admission_receipt<>'' OR admission_record_sha256<>'' OR admission_disposition<>''
+    OR script_sha256<>'' OR script_length<>0)
+ OR EXISTS(SELECT 1 FROM execution_dispatches WHERE receipt_sha256<>'')
  OR EXISTS(SELECT 1 FROM execution_evidence_recovery)
  OR EXISTS(SELECT 1 FROM execution_evidence_confirmations)
  OR EXISTS(SELECT 1 FROM original_access)

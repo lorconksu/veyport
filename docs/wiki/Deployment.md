@@ -685,8 +685,14 @@ systemctl restart veyport
 > of the database, configuration, security state, keys, and archived records.
 > Keep the prior binaries or image available. The Hub refuses incompatible state and cannot automatically
 > downgrade an enrolled installation. Do not delete policy rows, enrollment
-> markers, or configuration to bypass the check. If you configured a custom
-> `--security-state-dir`, keep that path available for the compatibility check.
+> markers, or configuration to bypass the check.
+>
+> If you previously supplied `--security-state-dir`, keep that option and mount
+> the original private directory with its `installation-id` file before
+> starting the Hub. Keep the volume mounted while the Hub runs. The directory
+> and file must be accessible only to their owner (normally `0700` and `0600`).
+> The Hub refuses a missing or empty mountpoint and does not recreate the ID.
+> New Standard installations can omit this option.
 
 ### Update the CLI and enrolled agents
 

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/wyiu/veyport/hub/internal/store"
@@ -73,6 +74,8 @@ func TestEnrollmentMarkerRefusesDatabaseRestore(t *testing.T) {
 					state = dir
 				} else if err := os.Mkdir(dir, 0700); err != nil {
 					t.Fatal(err)
+				} else if err := os.WriteFile(filepath.Join(dir, "installation-id"), []byte("legacy-id"), 0600); err != nil {
+					t.Fatal(err)
 				}
 			}
 			if err := os.Mkdir(state, 0700); err != nil {
@@ -127,18 +130,115 @@ func TestExplicitSecurityDirectoryMustRemainMounted(t *testing.T) {
 		if err := os.Mkdir(dir, 0700); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.WriteFile(filepath.Join(dir, "installation-id"), []byte("legacy-id"), 0600); err != nil {
+			t.Fatal(err)
+		}
 		st, err := store.NewWithSecurityStateDir(path, dir)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Remove(dir); err != nil {
+		if err := os.Rename(dir, dir+"-unmounted"); err != nil {
 			t.Fatal(err)
 		}
 		if err := st.CheckStandardAudit(); !errors.Is(err, store.ErrPolicyIntegrity) {
 			t.Fatalf("admission after security volume disappeared: %v", err)
 		}
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.CheckStandardAudit(); !errors.Is(err, store.ErrPolicyIntegrity) {
+			t.Fatalf("admission with empty mountpoint: %v", err)
+		}
+		if _, err := store.NewWithSecurityStateDir(path, dir); !errors.Is(err, store.ErrPolicyIntegrity) {
+			t.Fatalf("database opened with empty mountpoint: %v", err)
+		}
 		if err := st.Close(); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestExplicitSecurityDirectoryRequiresPrivateInstallationID(t *testing.T) {
+	for _, mode := range []string{"public-id", "symlink", "directory", "empty", "oversized", "invalid", "public-dir"} {
+		t.Run(mode, func(t *testing.T) {
+			base := t.TempDir()
+			dir := filepath.Join(base, "state")
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			name := filepath.Join(dir, "installation-id")
+			var err error
+			switch mode {
+			case "public-id":
+				err = os.WriteFile(name, []byte("real"), 0644)
+			case "symlink":
+				if err = os.WriteFile(filepath.Join(base, "real"), []byte("id"), 0600); err == nil {
+					err = os.Symlink(filepath.Join(base, "real"), name)
+				}
+			case "directory":
+				err = os.Mkdir(name, 0700)
+			case "empty":
+				err = os.WriteFile(name, nil, 0600)
+			case "oversized":
+				err = os.WriteFile(name, []byte(strings.Repeat("a", 129)), 0600)
+			case "invalid":
+				err = os.WriteFile(name, []byte("id\n"), 0600)
+			case "public-dir":
+				if err = os.WriteFile(name, []byte("id"), 0600); err == nil {
+					err = os.Chmod(dir, 0755)
+				}
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st, err := store.NewWithSecurityStateDir(filepath.Join(base, "hub.db"), dir); !errors.Is(err, store.ErrPolicyIntegrity) {
+				if st != nil {
+					st.Close()
+				}
+				t.Fatalf("unverified identity accepted: %v", err)
+			}
+		})
+	}
+}
+
+func TestPartialRestoreChecksStandardExecutionHistoryBeforeReconciliation(t *testing.T) {
+	for _, tc := range []struct {
+		name, change string
+		refuse       bool
+	}{
+		{"standard", "policy_version='standard-v1'", false},
+		{"initial", "policy_version='1'", false},
+		{"blank", "policy_version=''", false},
+		{"later standard", "policy_version='2'", true},
+		{"outside scope", "policy_version='123'", true},
+		{"orphaned receipt", "admission_receipt='legacy-receipt'", true},
+		{"admission digest", "admission_record_sha256='hash'", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "hub.db")
+			st, err := store.New(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			if err := st.CreateExecution(persistenceExecution("job")); err != nil {
+				t.Fatal(err)
+			}
+			managementExec(t, st, "UPDATE executions SET enhanced=0,"+tc.change)
+			reopened, err := store.New(path)
+			if reopened != nil {
+				defer reopened.Close()
+			}
+			if !tc.refuse {
+				if err != nil {
+					t.Fatalf("Standard execution prevented restart: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, store.ErrPolicyIntegrity) {
+				t.Fatalf("unsafe partial restore returned %v", err)
+			}
+			assertPersistenceState(t, st, "job", "submitted", 1, 0)
+		})
 	}
 }
