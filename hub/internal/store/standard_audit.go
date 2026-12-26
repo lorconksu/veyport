@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -43,12 +44,28 @@ func legacySecurityDirs(dbPath, dir string) []legacySecurityDir {
 		// A missing mount must not look like an installation without a marker.
 		dirs = append(dirs, legacySecurityDir{path: filepath.Clean(dir), required: true})
 	}
-	if dbPath != ":memory:" {
-		name, _, _ := strings.Cut(strings.TrimPrefix(dbPath, "file:"), "?")
+	addAdjacent := func(name string) {
 		adjacent := filepath.Join(filepath.Dir(name), ".veyport-security")
-		if len(dirs) == 0 || dirs[0].path != adjacent {
-			dirs = append(dirs, legacySecurityDir{path: adjacent})
+		for _, existing := range dirs {
+			if existing.path == adjacent {
+				return
+			}
 		}
+		dirs = append(dirs, legacySecurityDir{path: adjacent})
+	}
+	// Previous Hubs used filepath.Dir on the literal --db argument, even
+	// for :memory: (the working directory) and SQLite file: URIs.
+	addAdjacent(dbPath)
+	// SQLite receives a file: URI even when the operator passed a bare path.
+	// Check both the unexpanded path and the on-disk parent before opening it.
+	name, _, _ := strings.Cut(strings.TrimPrefix(dbPath, "file:"), "?")
+	name, _, _ = strings.Cut(name, "#")
+	addAdjacent(name)
+	if strings.HasPrefix(name, "//localhost/") {
+		name = strings.TrimPrefix(name, "//localhost")
+	}
+	if decoded, err := url.PathUnescape(name); err == nil {
+		addAdjacent(decoded)
 	}
 	return dirs
 }
@@ -154,7 +171,11 @@ func verifyStandardPolicy(ctx context.Context, q securityQuerier) error {
 func (s *Store) checkLegacyEvidence() error {
 	var evidence bool
 	err := s.db.QueryRow(`SELECT
- EXISTS(SELECT 1 FROM executions WHERE enhanced<>0
+ EXISTS(SELECT 1 FROM security_identity_links WHERE granting_request<>'')
+ OR EXISTS(SELECT 1 FROM user_roles WHERE granting_request<>'')
+ OR EXISTS(SELECT 1 FROM execution_events WHERE event_type='admitted')
+ OR EXISTS(SELECT 1 FROM executions WHERE enhanced<>0
+    OR state='admitted' OR evidence_state IN ('pending','confirmed','permanently_incomplete')
     OR CAST(policy_version AS INTEGER)>1
     OR admission_event_id<>'' OR admission_receipt<>'' OR admission_record_sha256<>'' OR admission_disposition<>''
     OR script_sha256<>'' OR script_length<>0)

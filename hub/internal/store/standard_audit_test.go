@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wyiu/veyport/hub/internal/model"
 	"github.com/wyiu/veyport/hub/internal/store"
 )
 
@@ -209,6 +210,7 @@ func TestPartialRestoreChecksStandardExecutionHistoryBeforeReconciliation(t *tes
 		{"standard", "policy_version='standard-v1'", false},
 		{"initial", "policy_version='1'", false},
 		{"blank", "policy_version=''", false},
+		{"unconfirmed", "evidence_state='completion_unconfirmed'", false},
 		{"later standard", "policy_version='2'", true},
 		{"outside scope", "policy_version='123'", true},
 		{"orphaned receipt", "admission_receipt='legacy-receipt'", true},
@@ -239,6 +241,78 @@ func TestPartialRestoreChecksStandardExecutionHistoryBeforeReconciliation(t *tes
 				t.Fatalf("unsafe partial restore returned %v", err)
 			}
 			assertPersistenceState(t, st, "job", "submitted", 1, 0)
+		})
+	}
+}
+
+func TestPartialRestoreRejectsIsolatedGovernanceAndExecutionTraces(t *testing.T) {
+	for _, tc := range []struct{ name, mutation, wantState string }{
+		{"identity grant", "UPDATE security_identity_links SET granting_request='legacy'", "submitted"},
+		{"role grant", "UPDATE user_roles SET granting_request='legacy'", "submitted"},
+		{"admission event", "UPDATE execution_events SET event_type='admitted'", "submitted"},
+		{"admission state", "UPDATE executions SET state='admitted'", "admitted"},
+		{"pending", "UPDATE executions SET evidence_state='pending'", "submitted"},
+		{"confirmed", "UPDATE executions SET evidence_state='confirmed'", "submitted"},
+		{"permanent gap", "UPDATE executions SET evidence_state='permanently_incomplete'", "submitted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "hub.db")
+			st, err := store.New(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			newLifecycleUser(t, st, "actor", "actor", model.RoleViewer)
+			if err := st.CreateExecution(persistenceExecution("job")); err != nil {
+				t.Fatal(err)
+			}
+			managementExec(t, st, tc.mutation)
+			if reopened, err := store.New(path); !errors.Is(err, store.ErrPolicyIntegrity) {
+				if reopened != nil {
+					reopened.Close()
+				}
+				t.Fatalf("accepted isolated prior enrollment trace: %v", err)
+			}
+			assertPersistenceState(t, st, "job", tc.wantState, 1, 0)
+		})
+	}
+}
+
+func TestSQLiteURIChecksLiteralAndDatabaseMarkerLocations(t *testing.T) {
+	for _, tc := range []struct{ name, uri, markerDir string }{
+		{"literal", "file:data/hub.db?cache=shared", "file:data"},
+		{"database", "file:data/hub.db?cache=shared", "data"},
+		{"encoded parent", "file:db%20dir/hub.db", "db dir"},
+		{"encoded literal", "file:db%20dir/hub.db", "file:db%20dir"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			for _, dir := range []string{"data", "db dir"} {
+				if err := os.Mkdir(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			st, err := store.New(tc.uri)
+			if err != nil {
+				t.Fatalf("fresh URI refused: %v", err)
+			}
+			defer st.Close()
+			state := filepath.Join(tc.markerDir, ".veyport-security")
+			if err := os.MkdirAll(state, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(state, "enhanced-enrollment.json"), []byte("legacy"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.CheckStandardAudit(); !errors.Is(err, store.ErrPolicyIntegrity) {
+				t.Fatalf("live marker ignored: %v", err)
+			}
+			if reopened, err := store.New(tc.uri); !errors.Is(err, store.ErrPolicyIntegrity) {
+				if reopened != nil {
+					reopened.Close()
+				}
+				t.Fatalf("accepted marker in %s: %v", state, err)
+			}
 		})
 	}
 }
