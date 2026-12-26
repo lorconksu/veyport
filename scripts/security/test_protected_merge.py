@@ -23,7 +23,7 @@ REPO = {'id': 1188082218, 'full_name': 'lorconksu/veyport',
 OWNER = {'id': 13374789, 'login': 'lorconksu'}
 CHECKS = ['test', 'integration', 'smoke', 'e2e', 'vulnerability-scan', 'sonarcloud',
           'CodeQL', 'Analyze (actions)', 'Analyze (go)', 'Analyze (javascript-typescript)',
-          'Analyze (python)', 'Analyze (ruby)']
+          'Analyze (python)']
 # Literal lifecycle names are the integration contract, independent of the helper.
 STEPS = {
     'admission': ['Checkout trusted main controller', 'Admit exact owner request'],
@@ -111,8 +111,7 @@ class AppReads:
                     'owner': copy.deepcopy(OWNER),
                     'permissions': {'contents': 'write', 'administration': 'read', 'metadata': 'read'}}
         self.repositories = [copy.deepcopy(REPO)]
-        # Public-safe raw GitHub API response captured 2026-11-16, not a baseline builder.
-        self.protection = json.loads((PATH.parent/'fixtures/github-main-protection-2022-11-28.json').read_bytes())
+        self.protection = _CONTEXT_SUPPORT.classic_after_ruby_retirement()
         self.rule = {'id': 777, 'target': 'branch', 'source_type': 'Repository', 'source': 'lorconksu/veyport',
                      'enforcement': 'active', 'bypass_actors': [{'actor_id': 999, 'actor_type': 'Integration',
                                                              'bypass_mode': 'pull_request'}],
@@ -486,13 +485,25 @@ class ProtectedMergeTests(unittest.TestCase):
                 self.assertEqual(self.app.calls, [])
                 self.assertEqual(self.writer.writes, [])
 
-    def test_captured_classic_api_response_accepts_without_fabricated_fields(self):
+    def test_post_retirement_classic_requires_every_remaining_producer(self):
+        self.assertEqual(list(self.p.CHECK_CONTEXTS), CHECKS)
+        self.assertEqual(len(CHECKS), 11)
+        original = json.loads((PATH.parent/'fixtures/github-main-protection-2022-11-28.json').read_bytes())
+        with self.assertRaises(ValueError):
+            self.p.validate_classic(original)
+        for name in CHECKS:
+            incomplete = copy.deepcopy(self.app.protection)
+            status = incomplete['required_status_checks']
+            status['contexts'].remove(name)
+            status['checks'] = [row for row in status['checks'] if row['context'] != name]
+            with self.assertRaises(ValueError, msg=name):
+                self.p.validate_classic(incomplete)
         self.assertNotIn('restrictions', self.app.protection)
         self.assertIs(self.app.protection['required_signatures']['enabled'], False)
         try:
             self.p.validate_classic(self.app.protection)
         except ValueError:
-            self.fail('Unchanged captured GitHub classic protection must validate')
+            self.fail('The exact post-retirement protection must validate')
         admission = self.prepared()
         self.merge(admission)
         self.assertEqual(self.writer.writes, [(7, HEAD)])

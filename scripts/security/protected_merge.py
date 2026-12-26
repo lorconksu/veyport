@@ -52,7 +52,7 @@ MERGE_STEP = 'Merge exact owner request once'
 APP_PERMISSIONS = {'contents': 'write', 'administration': 'read', 'metadata': 'read'}
 CHECK_CONTEXTS = ('test', 'integration', 'smoke', 'e2e', 'vulnerability-scan', 'sonarcloud',
                   'CodeQL', 'Analyze (actions)', 'Analyze (go)', 'Analyze (javascript-typescript)',
-                  'Analyze (python)', 'Analyze (ruby)')
+                  'Analyze (python)')
 
 
 def integer_env(env, name):
@@ -336,8 +336,8 @@ def validate_classic(value):
     status = value['required_status_checks']
     require(type(status) is dict and set(status)-{'url', 'contexts_url'} == {'strict', 'contexts', 'checks'}
             and status['strict'] is True and type(status['contexts']) is list
-            and len(status['contexts']) == 12 and set(status['contexts']) == set(CHECK_CONTEXTS)
-            and type(status['checks']) is list and len(status['checks']) == 12)
+            and len(status['contexts']) == len(CHECK_CONTEXTS) and set(status['contexts']) == set(CHECK_CONTEXTS)
+            and type(status['checks']) is list and len(status['checks']) == len(CHECK_CONTEXTS))
     pairs = set()
     for check in status['checks']:
         require(type(check) is dict and set(check) == {'context', 'app_id'}

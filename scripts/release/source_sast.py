@@ -17,7 +17,9 @@ import urllib.error
 from risk_acceptance import GitHub, REPOSITORY, canonical, now, sha, strict_json, load_record, verify
 from scan_contract import SAST_SCANNERS
 
-CODEQL_CATEGORIES = {"/language:" + n for n in ("go", "javascript-typescript", "python", "ruby", "actions")}
+CODEQL_CATEGORIES = {"/language:" + n for n in ("go", "javascript-typescript", "python", "actions")}
+# Archived analyses still use the complete historical language inventory.
+HISTORICAL_CATEGORIES = CODEQL_CATEGORIES | {"/language:ruby"}
 CODEQL_DEFAULT_KEY = "dynamic/github-code-scanning/codeql:analyze"
 MAX_BYTES = 16 << 20
 SONAR_PAGE_SIZE = 500
@@ -43,7 +45,7 @@ COVERAGE_HINT = re.compile(r"(?:istanbul|[cv]8|node:coverage)[\s\ufeff]+ignore[\
 # sources bind complete file bytes. Candidate revision separately binds ordinary
 # unannotated code changes. This inventory is not a proof of extraction.
 SCANNED_SUFFIXES = frozenset({
-    '.go', '.py', '.rb', '.erb', '.gemspec', '.js', '.jsx', '.mjs', '.cjs',
+    '.go', '.py', '.rb', '.erb', '.gemspec', '.rake', '.ru', '.rbw', '.js', '.jsx', '.mjs', '.cjs',
     '.es', '.es6', '.ts', '.tsx', '.mts', '.cts', '.htm', '.html', '.xhtm',
     '.xhtml', '.vue', '.hbs', '.ejs', '.njk', '.json', '.yaml', '.yml', '.raml', '.xml',
 })
@@ -60,7 +62,7 @@ PYTHON_HINT = re.compile(r'\b(?:noqa|nosec)\b', re.I)
 
 def inventory_kind(name):
     path = Path(name)
-    source = path.suffix.lower() in SCANNED_SUFFIXES or path.name == 'Gemfile'
+    source = path.suffix.lower() in SCANNED_SUFFIXES or path.name.lower() in {'gemfile', 'rakefile'}
     action = (name.startswith('.github/workflows/') and path.suffix in ('.yml', '.yaml')
               or path.name in ('action.yml', 'action.yaml'))
     config = (name in ('sonar-project.properties', '.semgrepignore', 'lgtm.yml', '.lgtm.yml', 'Makefile')
@@ -284,7 +286,7 @@ def _codeql_provider_key(alert):
             instance["commit_sha"], _codeql_correlation_location(instance.get("location"), provider=True))
 
 
-def _codeql_result_key(run, result, revision):
+def _codeql_result_key(run, result, revision, historical=False):
     automation = run.get("automationDetails", {})
     provenance = run.get("versionControlProvenance", [])
     locations = result.get("locations")
@@ -293,7 +295,7 @@ def _codeql_result_key(run, result, revision):
             or not isinstance(locations, list) or not locations):
         raise ValueError("CodeQL correlation source scope missing")
     category = automation["id"].rstrip("/")
-    if category not in CODEQL_CATEGORIES:
+    if category not in (HISTORICAL_CATEGORIES if historical else CODEQL_CATEGORIES):
         raise ValueError("CodeQL correlation source scope missing")
     return (result["ruleId"], "refs/heads/main", CODEQL_DEFAULT_KEY, category, revision,
             _codeql_correlation_location(result["locations"][0], artifacts=run.get("artifacts")))
@@ -332,7 +334,7 @@ def _codeql_correlated_alerts(raw, alert_map, revision, historical=False):
     result_keys, result_counts = {}, {}
     for run, result, number in results:
         if result["ruleId"] in rules:
-            key = normalize(_codeql_result_key(run, result, revision))
+            key = normalize(_codeql_result_key(run, result, revision, historical))
             result_keys[id(result)] = key
             result_counts[key] = result_counts.get(key, 0) + 1
     matched = {}
@@ -811,7 +813,7 @@ def _codeql_history_alert_map(alerts):
 def _codeql_history_analyses(analyses):
     selected = {}
     for item in analyses:
-        if item.get("category") in CODEQL_CATEGORIES and item.get("ref") == "refs/heads/main" and item.get("analysis_key") == CODEQL_DEFAULT_KEY:
+        if item.get("category") in HISTORICAL_CATEGORIES and item.get("ref") == "refs/heads/main" and item.get("analysis_key") == CODEQL_DEFAULT_KEY:
             selected.setdefault(item["category"], item)
     return list(selected.values())
 
@@ -1045,6 +1047,16 @@ def export_sonar(api, root, revision, version, branch, public_project=False):
     return findings
 
 
+def require_supported_languages(paths):
+    # The lab contained the last Ruby source. Reintroducing it requires an
+    # explicit scanner and branch protection update before accepting evidence.
+    for name in paths:
+        path = Path(name)
+        if (path.suffix.lower() in {'.rb', '.erb', '.gemspec', '.rake', '.ru', '.rbw'}
+                or path.name.lower() in {'gemfile', 'rakefile', 'config.ru'}):
+            raise ValueError("Restore Ruby CodeQL coverage before adding Ruby source")
+
+
 def suppression_inventory(root):
     root = Path(root)
     tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=root).decode().split("\0")
@@ -1136,6 +1148,7 @@ def collect(args, api=None, sonar=None):
             scope["error"] = "Exact-source full baseline export incomplete; private diagnostics required."
     try:
         inventory = suppression_inventory(getattr(args, "root", "."))
+        require_supported_languages(inventory['sources'])
         inventory_hash = sha(canonical(inventory))
         save(root, "source-policy-inventory.json", inventory)
         inventory_complete = True

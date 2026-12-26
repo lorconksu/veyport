@@ -123,7 +123,7 @@ Complete setup after immutable reviews, using the owner session. Key material be
 2. Install the App with **Only select repositories → veyport**. Record its positive numeric App and installation IDs, client ID and actual slug privately. The installation itself must select only `veyport`; the helper separately proves the minted token's narrowed repository scope. Do not substitute a personal token, GitHub Actions ID `15368` or CodeQL ID `57789`.
 3. Create environment **`ssdf-protected-merge`**. Under Selected branches and tags allow branch **`main` only**, no tags. Disable administrator bypass of environment protections. Configure no reviewer/wait timer: the exact owner dispatch authorizes the attempt. Verify these controls are enforced for this repository/plan. Enter the PEM as environment secret **`PROTECTED_MERGE_APP_PRIVATE_KEY`**, without a repository-level copy. Preserve repository scan secret `SNYK_TOKEN` separately.
 4. Add repository variables **`PROTECTED_MERGE_APP_ID`**, **`PROTECTED_MERGE_INSTALLATION_ID`**, **`PROTECTED_MERGE_APP_CLIENT_ID`** and **`PROTECTED_MERGE_RULESET_ID`** for the reviewed production rule. Leave **`PROTECTED_MERGE_ENABLED`** unset/`false` until reviewed integration and preview qualification. Automatic feedback uses only **`SNYK_PR_POLICY_ENABLED`** and needs none of the obsolete `SNYK_POLICY_APP_*` variables/secrets or publisher environment.
-5. Preserve the complete recorded classic `main` protection: all twelve exact context/App-ID pairs (eleven GitHub Actions `15368`; CodeQL `57789`), strict up-to-date checks, administrator enforcement, reviews, conversation resolution, explicitly disabled required signatures (`required_signatures.enabled=false`) and every existing control. The captured personal-repository API omits `restrictions`; absent or explicit `null` both mean no push restrictions. Every other recorded control must be present with its exact value; non-null restrictions, missing required metadata and unknown controls block merging. The offline baseline fixture is the public-safe raw GitHub API response captured on 2026-11-16 using API version `2022-11-28` (`scripts/security/fixtures/github-main-protection-2022-11-28.json`). Add a **separate** repository branch ruleset targeting only `refs/heads/main`, no exclusions, with only **Restrict updates**, `update_allows_fetch_and_merge=false`, and exactly this App Integration as a **pull_request-only** bypass actor. No human/administrator/general bypass and no checks/reviews in this restriction rule. Keep it disabled until platform qualification passes; the App bypass of this one update restriction must not bypass the independent classic protection.
+5. Preserve the complete recorded classic `main` protection: all eleven exact context/App-ID pairs (ten GitHub Actions `15368`; CodeQL `57789`), strict up-to-date checks, administrator enforcement, reviews, conversation resolution, explicitly disabled required signatures (`required_signatures.enabled=false`) and every existing control. The captured personal-repository API omits `restrictions`; absent or explicit `null` both mean no push restrictions. Every other recorded control must be present with its exact value; non-null restrictions, missing required metadata and unknown controls block merging. The active checks omit only `Analyze (ruby)` for the retired audit lab. CI rejects new Ruby source until CodeQL and the required check are restored. Tests derive this change from the original fixture. The offline baseline fixture is the public-safe raw GitHub API response captured on 2026-11-16 using API version `2022-11-28` (`scripts/security/fixtures/github-main-protection-2022-11-28.json`). Add a **separate** repository branch ruleset targeting only `refs/heads/main`, no exclusions, with only **Restrict updates**, `update_allows_fetch_and_merge=false`, and exactly this App Integration as a **pull_request-only** bypass actor. No human/administrator/general bypass and no checks/reviews in this restriction rule. Keep it disabled until platform qualification passes; the App bypass of this one update restriction must not bypass the independent classic protection.
 
 For the single update rule, ruleset detail and effective branch rules may independently omit `parameters` or return exactly `{"update_allows_fetch_and_merge":false}`. Both validators accept only those two forms with exact rule keys and effective-rule provenance; null/empty parameters, missing/nonboolean/true flags, unknown fields and extra rules refuse before mutation.
 
@@ -143,12 +143,12 @@ Contents write without Workflows write may be insufficient to merge a PR that ch
 
 1. Complete local security/diagnostic validation, actionlint/shellcheck, root scoped review and ordered immutable Daybreak then independent Claude reviews. Resolve every actionable finding before staging/publication. Integrate the reviewed controller into main only under concrete owner authorization, initially disabled. Capture all current production protections privately and preserve the release hold.
 2. Complete the one-App/environment setup. Enable owner-only `verify` preview and automatic informational feedback in a controlled window without changing production update protection. Follow every started job to terminal status and inspect exact request/run/controller identities, all lifecycle outcomes, ciphertext/public summary/envelope and artifact provenance/digest. A green preview alone is not merge or platform enforcement proof.
-3. Use a separately reviewed, owner-only qualification harness fixed to **`qualification/protected-merge-20261116`** and a separate restriction. Production helper remains fixed to `main`, with no arbitrary-target switch. Prove humans cannot update the restricted fixture branch, pull_request-only App bypass cannot direct-push, required checks still block the App, a properly checked expected-head PR can merge, and wrong head returns 409. Never drop production contexts or forge a production scan/check. Any isolated synthetic canary proves only its stated primitive; external native providers may not supply all twelve production checks on a fixture branch. Leave the reviewed harness disabled afterward; do not remove it through unreviewed cleanup.
+3. Use a separately reviewed, owner-only qualification harness fixed to **`qualification/protected-merge-20261116`** and a separate restriction. Production helper remains fixed to `main`, with no arbitrary-target switch. Prove humans cannot update the restricted fixture branch, pull_request-only App bypass cannot direct-push, required checks still block the App, a properly checked expected-head PR can merge, and wrong head returns 409. Never drop production contexts or forge a production scan/check. Any isolated synthetic canary proves only its stated primitive; external native providers may not supply all eleven production checks on a fixture branch. Leave the reviewed harness disabled afterward; do not remove it through unreviewed cleanup.
 4. Qualify High/Critical vulnerability and High/Unknown license blocks, informational Medium licenses, missing/extra inventory, control/processing/encryption/upload/cleanup failures, cancelled/skipped steps, owner/fork/draft/retarget rejection, head/base/controller changes, rerun refusal, old successful SHA reused by another PR, prior-run/wrong-purpose/malformed evidence, token identity/scope errors and uncertain outcomes. Preview must create zero App authority; a merge request must scan freshly. Demonstrate the least-permission behavior for workflow-changing PRs and actual final-step Jobs API visibility.
-5. Disable the temporary qualification restriction. Audit the exact full production baseline and intended rule, activate only the reviewed main update restriction under owner authorization, and demonstrate an exact owner-requested production merge through this workflow while all twelve classic contexts remain enforced. Missing/hidden bypass actors or any unproven platform prerequisite blocks activation. Do not promote `Snyk PR scan` into sole required security authority.
+5. Disable the temporary qualification restriction. Audit the exact full production baseline and intended rule, activate only the reviewed main update restriction under owner authorization, and demonstrate an exact owner-requested production merge through this workflow while all eleven classic contexts remain enforced. Missing/hidden bypass actors or any unproven platform prerequisite blocks activation. Do not promote `Snyk PR scan` into sole required security authority.
 6. Only after replacement is proven, retire the legacy Snyk PR security/license integration checks using the provider's narrowly verified PR-check setting. Preserve Snyk projects/account monitoring, CI/Sonar checks, classic protections and release/deployment controls. Unverified narrow retirement remains pending.
 
-For rollback, disable `PROTECTED_MERGE_ENABLED` and optionally `SNYK_PR_POLICY_ENABLED`, cancel and follow active attempts to terminal, and inspect any uncertain merge outcome read-only. Disabling the workflow while the restriction is active intentionally blocks updates; it does not restore the prior merge route. Restoring that route requires the owner-recorded prior restriction configuration or a proven reviewed replacement, while retaining all twelve classic contexts, strictness and administrator enforcement. Never turn a check green manually or broaden the App bypass to recover. Revoke/rotate credentials in the owner session when necessary and repeat identity/hosted qualification before re-enabling.
+For rollback, disable `PROTECTED_MERGE_ENABLED` and optionally `SNYK_PR_POLICY_ENABLED`, cancel and follow active attempts to terminal, and inspect any uncertain merge outcome read-only. Disabling the workflow while the restriction is active intentionally blocks updates; it does not restore the prior merge route. Restoring that route requires the owner-recorded prior restriction configuration or a proven reviewed replacement, while retaining all eleven classic contexts, strictness and administrator enforcement. Never turn a check green manually or broaden the App bypass to recover. Revoke/rotate credentials in the owner session when necessary and repeat identity/hosted qualification before re-enabling.
 
 Local verification adds these workflows to actionlint and the full security suite:
 
@@ -176,7 +176,7 @@ mergeable, have a distinct head/base, and target the literal fixture even for
 
 After source review/integration, the owner prepares the fixture branch and
 same-repository PRs using owner access and records original settings/ref/rule
-IDs privately. Copy **all** classic baseline settings and twelve producer-bound
+IDs privately. Copy **all** classic baseline settings and eleven producer-bound
 checks to the fixture, including strict checks and administrator enforcement.
 Create a separate active repository restriction with only this literal branch
 included, no exclusions, only update restriction with
@@ -208,13 +208,13 @@ run for each exact fixture PR/head; never rerun an attempt to retry a write.
 | `settings-diagnostic` | Read-only App settings and bypass visibility on the fixed fixture. The fixture ruleset can remain disabled. |
 | `wrong-head` | Sends fixture base SHA as deliberately wrong expected head to exact fixture PR; requires HTTP 409 plus unchanged open PR and unchanged fixture branch. |
 | `direct-push` | Head is a real single-parent commit directly above fixture base, making a non-no-op fast-forward PATCH possible. Proof requires unchanged PR/ref and an actual GH013 response identifying “Cannot update this protected ref”. Permission errors, non-fast-forward errors, no-op success, generic denial and uncertainty remain unproven. |
-| `native-merge` | Exact head carries all twelve successful native check runs with original names and App IDs. Actual fixture merge/ref and ordered parents must match. |
-| `missing-canary`, `pending-canary`, `failed-canary` | Retain all twelve successful native checks and add only required `Protected merge qualification canary`, bound to GitHub Actions `15368`. The trusted native admission producer creates pending/failed canaries; missing-canary creates nothing. Requires HTTP 405 explicitly identifying required-check denial and unchanged PR/ref. Scope is only general check blocking. |
-| `workflow-file-merge` | Same twelve actual native successes, plus authenticated PR diff changing `.github/workflows/`; bounded complete diff requires fewer than 100 changed files. Confirms actual merge or records least-permission failure as a blocker. Never grants Workflows write. |
+| `native-merge` | Exact head carries all eleven successful native check runs with original names and App IDs. Actual fixture merge/ref and ordered parents must match. |
+| `missing-canary`, `pending-canary`, `failed-canary` | Retain all eleven successful native checks and add only required `Protected merge qualification canary`, bound to GitHub Actions `15368`. The trusted native admission producer creates pending/failed canaries; missing-canary creates nothing. Requires HTTP 405 explicitly identifying required-check denial and unchanged PR/ref. Scope is only general check blocking. |
+| `workflow-file-merge` | Same eleven actual native successes, plus authenticated PR diff changing `.github/workflows/`; bounded complete diff requires fewer than 100 changed files. Confirms actual merge or records least-permission failure as a blocker. Never grants Workflows write. |
 
 Positive proof may use a genuine already-checked commit as PR head against a
 reviewed ancestor fixture base. Check runs must actually name that exact head,
-complete successfully, and carry the twelve expected native producer bindings;
+complete successfully, and carry the eleven expected native producer bindings;
 ambiguous duplicate names refuse. A custom successful context cannot replace
 CodeQL or any other native producer. A fixture must also satisfy the platform's
 strict up-to-date/mergeability rules. If providers cannot furnish their genuine
@@ -279,7 +279,7 @@ Reports contain fixed observations and request binding fields. Treat collection
 results as visibility evidence only. Production rollout and merge qualification
 require their separate enforcement and merge proofs.
 
-Keep the private qualification matrix recording all twelve producer pairs,
+Keep the private qualification matrix recording all eleven producer pairs,
 App/environment setup, main baseline visibility, owner-human denials,
 non-no-op App denial, wrong-head 409, actual native positive merge,
 workflow-file permission behavior and canary limitations. Audit actual run and
@@ -294,14 +294,14 @@ access. Keep reviewed source and private evidence. The unchanged production
 validator rejects **every extra active ruleset**, so main baseline audit during
 isolated testing is not full production validation. Only after the temporary
 rule is disabled may the complete production validator pass. Cleanup applies
-only to recorded qualification resources; preserve main protections, twelve
+only to recorded qualification resources; preserve main protections, eleven
 contexts, release hold and other repository controls.
 
 The qualification admission job alone has native `GITHUB_TOKEN` Checks write;
 the probe job explicitly has Checks read. The dedicated App still has no Checks
 grant. After exact authenticated owner/current-run/literal-fixture admission,
 only `pending-canary` and `failed-canary` invoke the bounded `produce-canary`
-command. It rereads/authenticates the request, verifies all twelve genuine native
+command. It rereads/authenticates the request, verifies all eleven genuine native
 successful checks on the exact fixture head and refuses **any existing canary**
 with that fixed name. It then sends at most one native check POST: the fixed
 canary name, exact admitted head, and `in_progress` with null conclusion or
@@ -311,7 +311,7 @@ check update/delete, existing native check modification, App key or App token
 enters this producer. The missing-canary case creates nothing.
 
 Prepare a **separate fresh fully checked fixture head** for each pending/failed
-case, without an existing canary; retain all twelve native producer successes.
+case, without an existing canary; retain all eleven native producer successes.
 A head cannot be reused for these create-only cases after a canary exists.
 A POST timeout/malformed response fails as `canary-unconfirmed` with
 `mutation_attempted=true`; inspect actual check state read-only and use a fresh
