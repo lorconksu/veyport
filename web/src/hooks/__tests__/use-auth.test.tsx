@@ -109,13 +109,13 @@ describe('AuthProvider', () => {
 
   it('refreshes revoked capabilities on focus and fails closed on network failure', async () => {
     vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
-    const user = { id: '1', username: 'officer', role: 'viewer', capabilities: ['security.read'] }
+    const user = { id: '1', username: 'reviewer', role: 'viewer', capabilities: ['audit.read'] }
     const mockFetch = vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(new Response(JSON.stringify(user)))
       .mockResolvedValueOnce(new Response(JSON.stringify({ ...user, capabilities: [] })))
       .mockRejectedValueOnce(new TypeError('network unavailable'))
     render(<AuthProvider><TestConsumer /></AuthProvider>)
-    await waitFor(() => expect(screen.getByTestId('capabilities').textContent).toBe('["security.read"]'))
+    await waitFor(() => expect(screen.getByTestId('capabilities').textContent).toBe('["audit.read"]'))
     act(() => window.dispatchEvent(new Event('focus')))
     await waitFor(() => expect(screen.getByTestId('capabilities').textContent).toBe('[]'))
     await act(async () => { screen.getByText('Refresh').click() })
@@ -126,7 +126,7 @@ describe('AuthProvider', () => {
 
   it('clears authentication on an authoritative 403 refresh', async () => {
     vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(new Response(JSON.stringify({ id: '1', username: 'officer' })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: '1', username: 'reviewer' })))
       .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'disabled' }), { status: 403 }))
     render(<AuthProvider><TestConsumer /></AuthProvider>)
     await waitFor(() => expect(screen.getByTestId('authenticated').textContent).toBe('true'))
@@ -144,20 +144,20 @@ describe('AuthProvider', () => {
   })
 
   it('retains the authenticated user after a failed durable logout', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({ id: '1', username: 'officer' })))
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({ id: '1', username: 'reviewer' })))
     mockClearTokens.mockRejectedValueOnce(new Error('Could not sign out. Retry.'))
     render(<AuthProvider><TestConsumer /></AuthProvider>)
     await waitFor(() => expect(screen.getByTestId('authenticated').textContent).toBe('true'))
     await act(async () => screen.getByText('Logout').click())
     expect(screen.getByTestId('authenticated').textContent).toBe('true')
-    expect(screen.getByTestId('username').textContent).toBe('officer')
+    expect(screen.getByTestId('username').textContent).toBe('reviewer')
   })
 
   it('never resurrects a session when a refresh finishes across pending logout', async () => {
     let resolveMe!: (response: Response) => void
     let resolveLogout!: () => void
     const mockFetch = vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(new Response(JSON.stringify({ id: '1', username: 'officer' })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: '1', username: 'reviewer' })))
       .mockImplementationOnce(() => new Promise(r => { resolveMe = r }))
     mockClearTokens.mockImplementationOnce(() => new Promise<void>(r => { resolveLogout = r }))
     render(<AuthProvider><TestConsumer /></AuthProvider>)

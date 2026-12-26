@@ -1,5 +1,4 @@
-import type { AssignedRole, Capability, User } from '@/types/api'
-import type { AuditPolicyResponse } from '@/types/security'
+import type { Role, Capability, User } from '@/types/api'
 
 // CSRF token is stored in a non-httpOnly cookie readable by JS
 export function getCSRFToken(): string {
@@ -19,15 +18,14 @@ export async function clearTokens(): Promise<void> {
     throw new Error('Could not sign out. Retry.')
   } finally { clearTimeout(timeout) }
 }
-export function assignedRoles(user: User | null | undefined): AssignedRole[] {
+export function assignedRoles(user: User | null | undefined): Role[] {
   if (!user) return []
   if ('roles' in user) return Array.isArray(user.roles) ? user.roles : []
   return [user.role]
 }
 
 // Server capabilities, including an explicit empty array, are authoritative.
-// Older Standard responses retain their existing operational UI, but can never
-// acquire governance/original-read authority through an admin/role fallback.
+// Older responses may omit the field entirely.
 export function hasCapability(user: User | null | undefined, capability: Capability): boolean {
   if (!user) return false
   if ('capabilities' in user) return Array.isArray(user.capabilities) && user.capabilities.includes(capability)
@@ -38,13 +36,4 @@ export function hasCapability(user: User | null | undefined, capability: Capabil
     case 'terminal.execute': return user.role === 'admin' || user.terminal_access === true
     default: return false
   }
-}
-
-export function canBootstrapSecurity(user: User | null | undefined, policy: AuditPolicyResponse | undefined): boolean {
-  const profile = policy && ('policy' in policy ? policy.policy.policy.profile : policy.profile)
-  return hasCapability(user, 'security.bootstrap') && policy?.governance_enrolled === false && profile === 'standard'
-}
-
-export function canViewSecurity(user: User | null | undefined, policy?: AuditPolicyResponse): boolean {
-  return hasCapability(user, 'security.read') || canBootstrapSecurity(user, policy)
 }

@@ -4,7 +4,8 @@ import { Download, Info, Save, ShieldAlert } from 'lucide-react'
 import { apiFetch } from '@/lib/api'
 import { useAuth } from '@/hooks/use-auth'
 import { hasCapability } from '@/lib/auth'
-import { OriginalAccessInvestigation } from '@/pages/original-access-workflow'
+import { ExecutionInvestigation } from '@/pages/execution-investigation'
+import { securityIdentityKey } from '@/lib/security-authority'
 import type {
   AuditCatalogResponse,
   AuditDetectionsResponse,
@@ -256,7 +257,7 @@ export function AuditLogsPage() {
         <div>
           <h2 className="text-lg font-semibold text-text-primary">Audit Logs</h2>
           <p className="text-sm text-text-muted mt-1">
-            Health, export, review, detections, and immutable audit records.
+            Health, export, review, detections, and local audit records.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -319,7 +320,7 @@ export function AuditLogsPage() {
         </div>
       </div>
 
-      <OriginalAccessInvestigation />
+      <ExecutionInvestigation key={securityIdentityKey(user)} />
 
       <div className="grid gap-4 md:grid-cols-4">
         <div className="bg-surface border border-border rounded p-4">
