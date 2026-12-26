@@ -32,13 +32,13 @@ STEPS = {
              'Setup Go', 'Setup Node',
              'Bootstrap authenticated packages and checksummed latest stable CLI',
              'Test trusted helper boundaries before credentials',
-             'Prepare eight dependency targets without credentials',
+             'Prepare seven dependency targets without credentials',
              'Scan current source and bound license controls',
              'Evaluate all findings and bound license controls',
              'Seal private evidence and generate allowlisted summary',
              'Bind protected merge evidence',
              'Upload only encrypted evidence and allowlisted aggregates',
-             'Remove public resolver workspace and private plaintext', 'Final policy and evidence gate'],
+             'Remove private plaintext', 'Final policy and evidence gate'],
     'verify': ['Checkout trusted main controller', 'Verify fresh protected merge evidence'],
 }
 
