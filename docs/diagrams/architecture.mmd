@@ -7,6 +7,4 @@ flowchart LR
     Hub <-->|Agent-initiated mTLS gRPC :9090| Agent[Agent on managed server]
     Gateway -->|Shared terminal broker over agent stream| Agent
     Agent -->|OS execution identity| Shell[PTY shell]
-Gateway -->|No-PTY command broker| Command[Single command or complete supported script]
-Command -. Enhanced only .-> Receipt[External receipt and encrypted archive]
-Receipt -. Redacted projection .-> Search[Optional ELK]
+    Gateway -->|No-PTY command and stdin| Agent

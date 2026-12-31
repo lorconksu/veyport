@@ -284,7 +284,7 @@ class LifecycleWriterTests(unittest.TestCase):
             self.assertLess(len(marker_path.read_bytes()), 2048)
             self.assertEqual((root / 'output').read_text(), 'source_key=123-2\n')
 
-    def test_native_marker_routes_previous_sources_only_in_legacy_bridge_mode(self):
+    def test_native_marker_separates_ci_and_stable_release_and_rejects_staging(self):
         sources = (('.github/workflows/ci.yml', 'pull_request', 'pull/topic'),
                    ('.github/workflows/ci.yml', 'push', 'main'),
                    ('.github/workflows/staging.yml', 'workflow_dispatch', 'prototype-ssdf.1'),
@@ -298,7 +298,8 @@ class LifecycleWriterTests(unittest.TestCase):
                     (root / 'event.json').write_text(json.dumps(event))
                     proc = subprocess.run([sys.executable, '-I', '-S', '-c', self.writer()], env=self.environment(root, mode),
                                           cwd=root, capture_output=True, text=True, timeout=10)
-                    admitted = mode == 'bridge' or (mode == 'stable-release-bridge' and path.endswith('/release.yml'))
+                    admitted = ((mode == 'bridge' and path.endswith('/ci.yml'))
+                                or (mode == 'stable-release-bridge' and path.endswith('/release.yml')))
                     self.assertEqual(proc.returncode == 0, admitted, proc.stderr)
                     self.assertEqual((root / 'sonar-lifecycle/lifecycle.json').is_file(), admitted)
 

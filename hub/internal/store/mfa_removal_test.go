@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -24,9 +23,7 @@ func TestMFARemovalAtomicAtEveryBoundary(t *testing.T) {
 			f := newManagementMutationFixture(t, "reset")
 			actor := liveManagementActor(t, f.s, "actor")
 			installBreakGlassApplicationAuthority(t, f.s)
-			if _, err := f.s.IssueStepup(f.user.ID, "target-session", "test", strings.Repeat("0", 64), f.now); err != nil {
-				t.Fatal(err)
-			}
+			managementExec(t, f.s, "INSERT INTO stepup_proofs(hash,user_id,session_id,action,digest,created_at,expires_at) VALUES('fixture',?,'target-session','test',printf('%064d',0),0,9999999999)", f.user.ID)
 			entry := managementAudit("actor", "target", model.AuditUserTOTPDisabled)
 			before := breakGlassState(t, f.s)
 			if boundary == "commit" {

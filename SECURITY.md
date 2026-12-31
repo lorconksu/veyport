@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Only the latest release is supported for security fixes. Older releases should be upgraded to the latest available version before requesting support.
+Only the latest release is supported for security fixes. Before upgrading, check [deployment compatibility](docs/wiki/Deployment.md#updating--redeploying). If a prior or pending Enhanced audit enrollment prevents an upgrade, keep the previous release and preserve backups. This does not extend security support for older releases.
 
 | Version | Supported |
 | --- | --- |

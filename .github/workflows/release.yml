@@ -22,7 +22,7 @@ jobs:
         working-directory: ${{ runner.temp }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          SONAR_CREDENTIAL_MODE: ${{ vars.SONAR_CREDENTIAL_MODE }}
+          SONAR_CREDENTIAL_MODE: ${{ vars.SONAR_CREDENTIAL_MODE == 'bridge' && 'stable-release-bridge' || 'disabled' }}
           SONAR_BRIDGE_TOOLING_REVISION: ${{ vars.SONAR_BRIDGE_TOOLING_REVISION }}
           AGE_RECIPIENT: ${{ vars.SSDF_AGE_RECIPIENT }}
         run: |
@@ -125,6 +125,7 @@ jobs:
       actions: read
       id-token: write
       attestations: write
+      pull-requests: read
     needs: identity
     uses: ./.github/workflows/ci.yml
     with:

@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wyiu/veyport/hub/internal/authorization"
 	"github.com/wyiu/veyport/hub/internal/connmgr"
 	"github.com/wyiu/veyport/hub/internal/model"
 	"github.com/wyiu/veyport/hub/internal/store"
@@ -131,7 +130,7 @@ func interactiveFixture(t *testing.T) (*store.Store, *connmgr.ConnManager, *Term
 	return st, cm, ts, stream
 }
 func interactiveValidate(st *store.Store) func() (string, error) {
-	return func() (string, error) { return "", authorization.New(st).GuardInteractive("actor", "node") }
+	return func() (string, error) { return "", st.CheckStandardAudit() }
 }
 func terminalOpen() *pb.HubMessage {
 	return &pb.HubMessage{Payload: &pb.HubMessage_TerminalOpenRequest{TerminalOpenRequest: &pb.TerminalOpenRequest{SessionId: "shell"}}}
@@ -476,7 +475,7 @@ func TestInteractiveAdmissionRefusesRecoveryAndUnavailableCapacity(t *testing.T)
 		if err := st.RequirePolicyRecovery(); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := ts.RegisterInteractive(st, cm, "node", "shell", "actor", interactiveValidate(st)); !errors.Is(err, authorization.ErrRecovery) {
+		if _, _, err := ts.RegisterInteractive(st, cm, "node", "shell", "actor", interactiveValidate(st)); !errors.Is(err, store.ErrPolicyIntegrity) {
 			t.Fatalf("recovery admission: %v", err)
 		}
 		if _, ok := ts.Get("node", "shell"); ok {

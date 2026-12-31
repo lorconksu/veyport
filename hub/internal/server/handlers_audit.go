@@ -67,15 +67,6 @@ func (s *Server) handleGetAuditSettings(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleUpdateAuditSettings(w http.ResponseWriter, r *http.Request) {
-	state, err := s.store.GetPolicyState()
-	if err != nil {
-		securityError(w, err)
-		return
-	}
-	if state.State != "standard" || state.Pending != nil {
-		securityError(w, store.ErrProtectedChange)
-		return
-	}
 	var settings model.AuditSettings
 	if err := decodeJSON(r, &settings); err != nil {
 		respondError(w, http.StatusBadRequest, errInvalidRequestBody)

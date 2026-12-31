@@ -87,9 +87,8 @@ func TestSecurityGovernanceMigrationPreservesStandardInstallation(t *testing.T) 
 	if _, err := service.Effective("disabled-viewer"); err == nil {
 		t.Fatal("disabled user gained access")
 	}
-	policy, err := service.PolicyForExecution("local-admin", "node")
-	if err != nil || policy.Enhanced || policy.Version != 1 {
-		t.Fatalf("Standard changed: %+v %v", policy, err)
+	if err := st.CheckStandardAudit(); err != nil {
+		t.Fatal(err)
 	}
 	for _, table := range []string{"audit_logs", "sessions", "api_tokens"} {
 		var count int

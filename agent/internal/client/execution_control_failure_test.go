@@ -19,9 +19,8 @@ import (
 
 func TestExecutionTransportInitializationFailsClosedBeforeControlWorkers(t *testing.T) {
 	_, enrolled := executionTestTLS(t)
-	for _, fault := range []string{"unenrolled", "journal-not-directory", "spool-not-directory", "missing-node"} {
+	for _, fault := range []string{"unenrolled", "journal-not-directory", "missing-node"} {
 		t.Run(fault, func(t *testing.T) {
-			t.Setenv("VEYPORT_EXECUTION_SPOOL_DIR", "")
 			c := New(Config{HubAddr: "127.0.0.1:1", ServerID: "node", CertDir: t.TempDir(), DropzoneDir: t.TempDir()})
 			if fault != "unenrolled" {
 				c.certStore = enrolled
@@ -31,12 +30,6 @@ func TestExecutionTransportInitializationFailsClosedBeforeControlWorkers(t *test
 				if err := os.WriteFile(filepath.Join(c.certDir, "execution-journal"), []byte("not a journal directory"), 0600); err != nil {
 					t.Fatal(err)
 				}
-			case "spool-not-directory":
-				path := filepath.Join(t.TempDir(), "invalid-spool")
-				if err := os.WriteFile(path, []byte("not an encrypted spool directory"), 0600); err != nil {
-					t.Fatal(err)
-				}
-				t.Setenv("VEYPORT_EXECUTION_SPOOL_DIR", path)
 			case "missing-node":
 				c.serverID = ""
 			}
@@ -48,7 +41,7 @@ func TestExecutionTransportInitializationFailsClosedBeforeControlWorkers(t *test
 				if transport != nil {
 					transport.close()
 				}
-				t.Fatal("invalid protected transport configuration activated workers")
+				t.Fatal("invalid transport configuration activated workers")
 			}
 			if len(control) != 0 || ctx.Err() != nil {
 				t.Fatal("failed execution initialization changed ordinary control")
@@ -57,9 +50,8 @@ func TestExecutionTransportInitializationFailsClosedBeforeControlWorkers(t *test
 	}
 }
 
-func TestExecutionStandardTransportDoesNotRequireEncryptedSpool(t *testing.T) {
+func TestExecutionStandardTransportAdvertisesOnlyStandard(t *testing.T) {
 	_, enrolled := executionTestTLS(t)
-	t.Setenv("VEYPORT_EXECUTION_SPOOL_DIR", "")
 	c := New(Config{HubAddr: "127.0.0.1:1", ServerID: "node", CertDir: t.TempDir(), DropzoneDir: t.TempDir()})
 	c.certStore = enrolled
 	ctx, cancel := context.WithCancel(context.Background())
@@ -69,12 +61,12 @@ func TestExecutionStandardTransportDoesNotRequireEncryptedSpool(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(e.close)
-	if e.manager.Capabilities().ProtectedScript {
-		t.Fatal("Standard setup advertised unavailable encrypted script storage")
+	if !e.manager.Capabilities().StandardExec {
+		t.Fatal("Standard transport did not advertise command execution")
 	}
 	p := e.manager.Prepare(&pb.ExecutionPrepare{ExecutionId: "standard-independent", NodeId: "node", Command: "exit 42"})
 	if p.Error != "" || p.Binding == nil {
-		t.Fatalf("Standard setup required optional encrypted storage: %+v", p)
+		t.Fatalf("Standard preparation failed: %+v", p)
 	}
 	e.close()
 	if got := e.manager.Status(p.ExecutionId); got.State != "not_found" {

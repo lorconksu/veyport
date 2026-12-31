@@ -2,18 +2,14 @@ package server
 
 import (
 	"encoding/json"
-	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/wyiu/veyport/hub/internal/auth"
-	"github.com/wyiu/veyport/hub/internal/authorization"
 	"github.com/wyiu/veyport/hub/internal/model"
 	"github.com/wyiu/veyport/hub/internal/store"
 )
@@ -57,87 +53,6 @@ func TestRecoveryPasswordReuseRejectionsAreAudited(t *testing.T) {
 		if strings.Contains(string(raw), password) || strings.Contains(string(raw), hash) {
 			t.Fatal("audit contains credential material")
 		}
-	}
-}
-
-func TestLDAPGovernedPasswordRecoveryFailsAtEveryBoundary(t *testing.T) {
-	for _, protected := range []bool{false, true} {
-		t.Run(fmt.Sprintf("protected-%t", protected), func(t *testing.T) {
-			s, protectedTarget := recoveryServer(t)
-			target := protectedTarget
-			if !protected {
-				quickSecurityUser(t, s, "ordinary-ldap", model.RoleViewer)
-				target, _ = s.store.GetUserByID("ordinary-ldap")
-			}
-			payload := model.SecurityChangePayload{Kind: "recovery", Recovery: &model.SecurityRecovery{UserID: target.ID, Operation: "password-reset", SecretRef: recoveryPasswordSecret(t, s, "TemporaryLDAP!1234")}}
-			change := prepareRecoveryPayload(t, s, payload)
-			// A target can change directory source after independent approval.
-			if _, err := s.store.DB().Exec("UPDATE users SET auth_provider='ldap' WHERE id=?", target.ID); err != nil {
-				t.Fatal(err)
-			}
-			before, _ := s.store.GetUserByID(target.ID)
-			state, _ := s.store.GetPolicyState()
-			proposal := authorization.Proposal{Reason: "Directory password reset must be refused", ExpectedVersion: state.Active.Version, Change: mustMarshal(t, payload)}
-			preview, _ := authorization.Normalize(proposal)
-			token, _, _ := sessionTokenPair(t, s, "recovery-officer")
-			response := securityCall(s, "POST", "/api/security/changes/preview", token, mustMarshal(t, map[string]any{"reason": proposal.Reason, "expected_version": proposal.ExpectedVersion, "change": payload}))
-			if response.Code != 400 || !strings.Contains(response.Body.String(), "local accounts only") {
-				t.Fatalf("LDAP preview: %d %s", response.Code, response.Body.String())
-			}
-			proof, _ := s.store.IssueStepup("recovery-officer", "officer-session", authorization.ActionRequest, preview.Digest, s.now())
-			if _, err := s.securityService().Request("recovery-officer", "officer-session", proof, proposal); !errors.Is(err, store.ErrLocalPasswordOnly) {
-				t.Fatalf("LDAP request: %v", err)
-			}
-			// Call the store directly so service validation cannot mask a gap.
-			direct := change
-			direct.ID, direct.ApprovedBytes = "directory-request", preview.Bytes
-			if err := s.store.CreateSecurityChange(direct, nil, "officer-session", proof, s.now()); !errors.Is(err, store.ErrLocalPasswordOnly) {
-				t.Fatalf("LDAP store request: %v", err)
-			}
-			proof, _ = s.store.IssueStepup("recovery-officer", "officer-session", authorization.ActionApply, change.Digest, s.now())
-			if _, err := s.securityService().Apply(t.Context(), change.ID, "recovery-officer", "officer-session", proof, s.securityTransition); !errors.Is(err, store.ErrLocalPasswordOnly) {
-				t.Fatalf("LDAP apply: %v", err)
-			}
-			after, _ := s.store.GetUserByID(target.ID)
-			if !reflect.DeepEqual(before, after) {
-				t.Fatal("LDAP apply changed directory shadow credentials")
-			}
-		})
-	}
-}
-
-func TestLDAPApprovedPasswordCompletionIndependentlyFailsClosed(t *testing.T) {
-	for _, protected := range []bool{false, true} {
-		t.Run(fmt.Sprintf("protected-%t", protected), func(t *testing.T) {
-			s, target := recoveryServer(t)
-			if !protected {
-				quickSecurityUser(t, s, "ordinary-completion", model.RoleViewer)
-				target, _ = s.store.GetUserByID("ordinary-completion")
-			}
-			payload := model.SecurityChangePayload{Kind: "recovery", Recovery: &model.SecurityRecovery{UserID: target.ID, Operation: "password-reset", SecretRef: recoveryPasswordSecret(t, s, "TemporaryLDAP!1234")}}
-			approveRecoveryPayload(t, s, payload)
-			// Reproduce legacy invalid state without touching a directory service.
-			if _, err := s.store.DB().Exec("UPDATE users SET auth_provider='ldap' WHERE id=?", target.ID); err != nil {
-				t.Fatal(err)
-			}
-			before, _ := s.store.GetUserByID(target.ID)
-			_, err := s.store.CompleteApprovedPasswordRecoveryAudited(store.PasswordRecoverySnapshot{UserID: before.ID, PasswordHash: before.PasswordHash, SecurityRevision: before.SecurityRevision, TokenGeneration: before.TokenGeneration}, "must-not-install", s.now(), 1, model.AuditEntry{Action: model.AuditUserPasswordChanged})
-			if !errors.Is(err, store.ErrLocalPasswordOnly) {
-				t.Fatalf("LDAP completion: %v", err)
-			}
-			token, err := auth.GenerateTokenWithExpiry(s.jwtSecret, before.ID, string(before.Role), auth.TokenTypePasswordRecovery, 5*time.Minute, before.TokenGeneration)
-			if err != nil {
-				t.Fatal(err)
-			}
-			response := securityCall(s, "POST", "/api/auth/password/recovery", token, mustMarshal(t, map[string]string{"new_password": "NewLocalPassword!1234"}))
-			if response.Code == 200 {
-				t.Fatal("LDAP HTTP completion accepted")
-			}
-			after, _ := s.store.GetUserByID(target.ID)
-			if !reflect.DeepEqual(before, after) {
-				t.Fatal("LDAP completion mutated credentials")
-			}
-		})
 	}
 }
 

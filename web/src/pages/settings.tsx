@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Upload, X } from 'lucide-react'
 import { useAuth } from '@/hooks/use-auth'
-import { assignedRoles, canViewSecurity, hasCapability } from '@/lib/auth'
+import { assignedRoles, hasCapability } from '@/lib/auth'
 import { apiFetch } from '@/lib/api'
 import { getAvatarColor, setAvatarColor as persistAvatarColor, AVATAR_COLORS } from '@/lib/avatar'
 import { validatePassword } from '@/lib/password'
@@ -18,8 +18,6 @@ import { ConfirmActionModal } from '@/pages/confirm-action-modal'
 import { SessionsModal, SessionsTable } from '@/pages/sessions-modal'
 import { isShell } from '@/lib/sessions'
 import { firstMutationError, mutationErrorMessage } from '@/lib/mutation'
-import { getAuditPolicy } from '@/lib/security-api'
-import { SecurityWorkspace } from '@/pages/settings/security-workflow'
 import { AccountSourceBadge, DirectoryPasswordHelp } from '@/pages/account-password-help'
 import { ResetPasswordModal } from '@/pages/reset-password-modal'
 
@@ -455,7 +453,7 @@ function ProfileTab() {
   )
 }
 
-function UsersTab({ canOpenSecurity }: Readonly<{ canOpenSecurity: boolean }>) {
+function UsersTab() {
   const { user: currentUser } = useAuth()
   const queryClient = useQueryClient()
   const [showCreateModal, setShowCreateModal] = useState(false)
@@ -760,9 +758,7 @@ function UsersTab({ canOpenSecurity }: Readonly<{ canOpenSecurity: boolean }>) {
                 <td className="px-4 py-2">
                   <div className="flex items-center gap-3 flex-wrap">
                     {u.auth_provider === 'ldap' && <button type="button" onClick={() => setDirectoryUser(u)} className="text-xs text-accent hover:text-accent-hover whitespace-nowrap">Password help</button>}
-                    {u.id !== currentUser?.id && u.protected && (canOpenSecurity
-                      ? <a href="/settings?tab=security" className="text-xs text-accent whitespace-nowrap" title="Protected accounts require independently approved security recovery. Reenable has its own explicit lock-clearing semantics.">Security approval required</a>
-                      : <span className="text-xs text-text-muted">Protected account. Contact a security officer for independently approved recovery.</span>)}
+                    {u.id !== currentUser?.id && u.protected && <span className="text-xs text-text-muted">Protected account. Recovery is unavailable here.</span>}
                     {u.id !== currentUser?.id && !u.protected && u.auth_provider === 'local' && u.credential_revision !== undefined && <button type="button" onClick={() => currentUser && setResetPasswordUser({ user: u, actorId: currentUser.id })} className="text-xs text-accent hover:text-accent-hover whitespace-nowrap">Reset password</button>}
                     {u.id !== currentUser?.id && !u.protected && status === 'dormant' && <button type="button" onClick={() => openConfirm('reactivate', u)} className="bg-accent hover:bg-accent-hover text-white rounded px-3 py-1.5 text-xs">Reactivate</button>}
                     <button
@@ -772,7 +768,7 @@ function UsersTab({ canOpenSecurity }: Readonly<{ canOpenSecurity: boolean }>) {
                     >
                       Sessions
                     </button>
-                    {u.id !== currentUser?.id && u.totp_enabled && (
+                    {u.id !== currentUser?.id && !u.protected && u.totp_enabled && (
                       <button
                         type="button"
                         onClick={() => setDisableTotpUserId(u.id)}
@@ -959,20 +955,10 @@ function UsersTab({ canOpenSecurity }: Readonly<{ canOpenSecurity: boolean }>) {
 export function SettingsPage() {
   const { user } = useAuth()
   const isAdmin = hasCapability(user, 'operations.admin')
-  const canReadSecurity = hasCapability(user, 'security.read')
-  const securityPolicyQuery = useQuery({
-    queryKey: ['security', 'policy', user?.id],
-    queryFn: ({ signal }) => getAuditPolicy(signal),
-    enabled: !canReadSecurity && hasCapability(user, 'security.bootstrap'),
-  })
-  const showSecurity = canViewSecurity(user, securityPolicyQuery.data)
   const [searchParams, setSearchParams] = useSearchParams()
   const tabFromUrl = searchParams.get('tab')
-  const requestId = searchParams.get('request') ?? ''
-  const specificReview = /^[a-zA-Z0-9_-]{1,128}$/.test(requestId)
 
-  const resolveTab = (): 'profile' | 'users' | 'directory' | 'notifications' | 'alerts' | 'security' => {
-    if (tabFromUrl === 'security' && (showSecurity || specificReview)) return 'security'
+  const resolveTab = (): 'profile' | 'users' | 'directory' | 'notifications' | 'alerts' => {
     if (tabFromUrl === 'users' && isAdmin) return 'users'
     if (tabFromUrl === 'directory' && isAdmin) return 'directory'
     if (tabFromUrl === 'notifications' && isAdmin) return 'notifications'
@@ -982,7 +968,7 @@ export function SettingsPage() {
 
   const activeTab = resolveTab()
 
-  const setActiveTab = (tab: 'profile' | 'users' | 'directory' | 'notifications' | 'alerts' | 'security') => {
+  const setActiveTab = (tab: 'profile' | 'users' | 'directory' | 'notifications' | 'alerts') => {
     setSearchParams({ tab }, { replace: true })
   }
 
@@ -1014,19 +1000,6 @@ export function SettingsPage() {
             }`}
           >
             Users
-          </button>
-        )}
-        {showSecurity && (
-          <button
-            type="button"
-            onClick={() => setActiveTab('security')}
-            className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors ${
-              activeTab === 'security'
-                ? 'border-accent text-text-primary'
-                : 'border-transparent text-text-muted hover:text-text-secondary'
-            }`}
-          >
-            Security
           </button>
         )}
         {isAdmin && (
@@ -1070,10 +1043,9 @@ export function SettingsPage() {
 
       {/* Tab content */}
       {activeTab === 'profile' && <ProfileTab />}
-      {activeTab === 'users' && isAdmin && <UsersTab canOpenSecurity={showSecurity} />}
+      {activeTab === 'users' && isAdmin && <UsersTab />}
       {activeTab === 'directory' && isAdmin && <DirectoryTab />}
       {activeTab === 'notifications' && isAdmin && <NotificationsTab />}
-      {activeTab === 'security' && (showSecurity || specificReview) && <SecurityWorkspace broadAccess={showSecurity} requestId={specificReview ? requestId : ''} onRequestId={id => setSearchParams({ tab: 'security', request: id }, { replace: true })} />}
       {activeTab === 'alerts' && <PreferencesTab />}
     </div>
   )

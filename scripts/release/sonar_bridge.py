@@ -34,7 +34,7 @@ SOURCE_WORKFLOWS = {CI_WORKFLOW, RELEASE_WORKFLOW, '.github/workflows/staging.ym
 APPROVED_WORKFLOW_FILES = SOURCE_WORKFLOWS | {DELIVERY_WORKFLOW}
 STABLE_MODE = 'stable-release-bridge'
 STABLE_TAG = re.compile(r'v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)')
-PROFILE = 'e707b1213f1b2c0b1fd0375b175a0f625338d6dd448a9b84a03d817ff9811b5e'
+PROFILE = '331c1f8687167567590f0de0c7c3d3fcb920aa4a25e4612ff33407b8782ff121'
 STABLE_PROFILE = 'scripts/release/sonar-stable-release.properties'
 APPROVALS = 'scripts/release/sonar-approved-workflows.json'
 LEGACY_APPROVALS = 'scripts/release/sonar-approved-legacy-workflows.json'
@@ -94,7 +94,7 @@ VERIFIER_BINARY_SHA256 = 'b768184570b12536be4ac1528893f6340d1c6a7b40b56ad45bca9c
 # Direct committed orchestration only; candidate test/config/runtime semantics
 # remain untrusted. This is not an executable dependency graph or execution proof.
 STABLE_PRODUCER_CONTROLS = ('scripts/release/server_test_shards.py', 'hub/internal/integration/main_test.go')
-PRODUCER_CONTROLS = ('scripts/release/capture_step.py', *STABLE_PRODUCER_CONTROLS)
+PRODUCER_CONTROLS = STABLE_PRODUCER_CONTROLS
 REPOSITORY_ID = '1188082218'
 UPLOAD_STEPS = {'unit': 'Upload complete coverage for Sonar', 'integration': 'Upload integration coverage'}
 
@@ -471,7 +471,7 @@ def stable_release_revision(api, run):
     ancestor(api, revision, 'main')
 
 
-def run_source(api, run_id, attempt, revision=None, *, awaiting_stable_ci=False):
+def run_source(api, run_id, attempt, revision=None, *, awaiting_stable_ci=False, awaiting_coverage=False):
     require(positive(run_id) and positive(attempt))
     current = api.get(f'actions/runs/{run_id}')
     exact = api.get(f'actions/runs/{run_id}/attempts/{attempt}')
@@ -480,11 +480,16 @@ def run_source(api, run_id, attempt, revision=None, *, awaiting_stable_ci=False)
                 and run.get('path') in SOURCE_WORKFLOWS and run.get('repository', {}).get('full_name') == REPOSITORY
                 and run.get('repository', {}).get('private') is False
                 and run.get('head_repository', {}).get('full_name') == REPOSITORY
-                and run.get('status') in ('in_progress', 'completed')
+                and (run.get('status') in ('in_progress', 'completed')
+                     or (awaiting_coverage and run.get('status') == 'queued' and run.get('conclusion') is None))
                 and (run.get('status') != 'completed' or run.get('conclusion') == 'success'), 'Source run changed, failed or is not a supported current attempt')
     fields = ('id', 'run_attempt', 'head_sha', 'head_branch', 'path', 'event')
     require(all(current.get(k) == exact.get(k) for k in fields))
     require(revision is None or exact['head_sha'] == revision, 'Source revision differs')
+    # Between jobs GitHub can queue the same attempt again. Only intake may
+    # wait for it. No queued view is ever returned as an admitted source.
+    if any(run['status'] == 'queued' for run in (current, exact)):
+        return None
     if os.environ.get('SONAR_CREDENTIAL_MODE') == STABLE_MODE:
         source_ref = stable_release_ref(exact)
         signer_prefix = f'{REPOSITORY}/{CI_WORKFLOW}@'
@@ -821,6 +826,10 @@ def lifecycle(api, source, tooling, cache):
     require(len(trusted) <= 1, 'Multiple trusted lifecycle producers')
     return trusted
 
+class ExistingClaim(ValueError):
+    """An earlier producer already reserved this exact attempt."""
+
+
 def intake(api, event, output, timeout=7200):
     deadline = time.monotonic() + timeout
     api = IntakeReads(api, deadline)
@@ -838,7 +847,7 @@ def intake(api, event, output, timeout=7200):
             require(sha(control_file(api, path, triggered['head_sha'])) == approved[path],
                     'Release workflow differs from reviewed control')
     while True:
-        run = run_source(api, rid, attempt, triggered['head_sha'], awaiting_stable_ci=stable)
+        run = run_source(api, rid, attempt, triggered['head_sha'], awaiting_stable_ci=stable, awaiting_coverage=True)
         if run is None:
             # The in-progress event can arrive before GitHub records the called CI jobs.
             time.sleep(remaining_timeout(deadline, 15))
@@ -853,7 +862,10 @@ def intake(api, event, output, timeout=7200):
         require(run.get('status') != 'completed', 'Terminal source attempt lacks ready coverage jobs')
         time.sleep(remaining_timeout(deadline, 15))
     source = source_identity(run)
-    require(not claims(api, source, binding['tooling_revision']), 'Existing trusted scan claim: reuse its result or start a fresh source CI attempt')
+    existing = claims(api, source, binding['tooling_revision'])
+    require(len(existing) <= 1, 'Multiple trusted scan claims')
+    if existing:
+        raise ExistingClaim('Existing trusted scan claim: reuse its result or start a fresh source CI attempt')
     plan = {'schema': 1, 'source': source, 'producer': binding, 'context': context(api, run), 'coverage': []}
     listing = pages(api, f'actions/runs/{rid}/artifacts', 'artifacts')
     output = Path(output)
@@ -1147,6 +1159,24 @@ def write_record(path, value):
         stream.write(raw)
 
 
+def require_ci_gate(result, event, ref):
+    """Only a completed synchronous gate for this CI ref can satisfy branch protection."""
+    source = result['source']
+    require(source['path'] == '.github/workflows/ci.yml' and source['event'] == event)
+    branch = source['head_branch']
+    if event == 'pull_request':
+        match = re.fullmatch(r'refs/pull/([1-9][0-9]*)/merge', ref)
+        require(match and branch != 'main' and re.fullmatch(r'[A-Za-z0-9_./+@-]{1,240}', branch))
+        expected = f'-Dsonar.pullrequest.key={match[1]} -Dsonar.pullrequest.branch={branch} -Dsonar.pullrequest.base=main'
+    else:
+        require(event == 'push' and ref == 'refs/heads/main' and branch == 'main')
+        expected = '-Dsonar.branch.name=main'
+    require(result['scan_status'] == 'success' and re.fullmatch(r'[A-Za-z0-9_-]{1,128}', result['task_id'])
+            and result['context'] == {'args': expected, 'gate_args': expected,
+                                      'quality_gate_wait': 'true', 'profile_sha256': PROFILE},
+            'Required CI Sonar gate did not pass')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('command', choices=('mode', 'install-verifier', 'intake', 'prepare', 'descriptor', 'wait'))
@@ -1155,6 +1185,7 @@ def main():
     parser.add_argument('--workspace')
     parser.add_argument('--report-task')
     parser.add_argument('--revision')
+    parser.add_argument('--require-ci-gate', action='store_true')
     parser.add_argument('--timeout', type=int, default=2400)
     args = parser.parse_args()
     require(0 < args.timeout <= (7200 if args.command == 'intake' else 10800 if args.command == 'wait' else 3600))
@@ -1170,7 +1201,13 @@ def main():
     if args.command == 'intake':
         selected = mode(os.environ.get('SONAR_CREDENTIAL_MODE', ''))
         event = strict_json(regular(os.environ['GITHUB_EVENT_PATH'], MAX_JSON))
-        plan = intake(api, event, args.output, args.timeout)
+        try:
+            plan = intake(api, event, args.output, args.timeout)
+        except ExistingClaim:
+            # A repeated in_progress event cannot authorize another scan.
+            # Only the original descriptor can satisfy the source CI job.
+            print('This attempt already has a trusted claim. Skipping duplicate event.')
+            return
         remaining_timeout(api.deadline)
         outputs({'revision': plan['source']['head_sha'], 'source_key': source_key(plan['source']),
                  'destination': destination(plan['context']), 'credential_mode': selected, **plan['context']})
@@ -1186,6 +1223,8 @@ def main():
         mode(os.environ.get('SONAR_CREDENTIAL_MODE', ''))
         value = wait_result(api, int(os.environ['GITHUB_RUN_ID']), int(os.environ['GITHUB_RUN_ATTEMPT']), args.revision,
                             os.environ.get('SONAR_BRIDGE_TOOLING_REVISION', ''), args.timeout)
+        if args.require_ci_gate:
+            require_ci_gate(value, os.environ['GITHUB_EVENT_NAME'], os.environ['GITHUB_REF'])
         expected = os.environ.get('EXPECTED_BRIDGE_TASK', '')
         if expected:
             require(value['task_id'] == expected and value['context']['args'] == os.environ['EXPECTED_BRIDGE_ARGS']

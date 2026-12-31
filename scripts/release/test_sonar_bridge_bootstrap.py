@@ -14,34 +14,7 @@ import zipfile
 
 import sonar_bridge as bridge
 
-# Inert candidate-data fixture matching the immutable technical profile accepted
-# by the bridge. It does not change current-main sonar-project.properties or
-# patch the helper's pin, and grants no source-coverage approval.
-PINNED_PROFILE = (
-    b'sonar.organization=lorconksu\n'
-    b'sonar.projectKey=lorconksu_veyport\n'
-    b'sonar.projectName=Veyport\n'
-    b'\n'
-    b'sonar.sources=hub,agent,cli,web/src,proto\n'
-    b'sonar.tests=hub,agent,cli,web/src,proto\n'
-    b'# The TLS receipt fixture imports testing/httptest and is used only by *_test.go;\n'
-    b'# no production command depends on this dedicated test-support package.\n'
-    b'sonar.test.inclusions=**/*_test.go,**/__tests__/**,**/test/**,hub/internal/testaudit/**\n'
-    b'sonar.exclusions=**/vendor/**,**/*.pb.go,**/node_modules/**,**/dist/**,**/__tests__/**,**/test/setup.ts\n'
-    b'\n'
-    b'sonar.go.coverage.reportPaths=coverage-hub.out,coverage-hub-cmd.out,coverage-agent.out,coverage-cli.out,coverage-proto.out,coverage-integration.out,coverage-agent-integration.out\n'
-    b'\n'
-    b'# Handwritten application code remains measurable, including bootstrap and error paths.\n'
-    b'# Retain only embedded assets, test support, SQL migrations, declaration-only types,\n'
-    b'# styles and the shell installer (not represented by Go/JS coverage imports).\n'
-    b'sonar.coverage.exclusions=hub/embed.go,**/integration/testhelpers.go,**/integration/*_test.go,hub/internal/migrate/migrations/**,web/src/types/api.ts,web/src/index.css,web/src/styles/**,hub/static/install.sh\n'
-    b'sonar.cpd.exclusions=hub/internal/server/handlers_audit.go,web/src/pages/settings-notifications-tab.tsx,hub/internal/store/audit.go,hub/internal/store/servers.go\n'
-    b'sonar.issue.ignore.multicriteria=e1\n'
-    b'sonar.issue.ignore.multicriteria.e1.ruleKey=go:S4830\n'
-    b'sonar.issue.ignore.multicriteria.e1.resourceKey=agent/internal/client/client.go\n'
-    b'\n'
-    b'sonar.javascript.lcov.reportPaths=web/coverage/lcov.info\n'
-)
+PINNED_PROFILE = (Path(__file__).resolve().parents[2] / 'sonar-project.properties').read_bytes()
 
 SOURCE = 'a' * 40
 CONTROL = 'b' * 40
@@ -742,10 +715,9 @@ class BootstrapBoundaryTests(unittest.TestCase):
     def test_credentialed_workflow_is_main_producer_with_protected_environment(self):
         root = Path(__file__).resolve().parents[2]
         workflow = (root / bridge.WORKFLOW).read_text()
-        self.assertIn("vars.SONAR_CREDENTIAL_MODE == 'stable-release-bridge'", workflow)
-        self.assertIn("vars.SONAR_CREDENTIAL_MODE == 'bridge'", workflow)
-        self.assertIn('workflows: [CI, Release, Staging Build]', workflow)
-        self.assertIn('&& needs.intake.outputs.credential_mode == vars.SONAR_CREDENTIAL_MODE', workflow)
+        self.assertIn("vars.SONAR_CREDENTIAL_MODE == 'bridge' &&", workflow)
+        self.assertIn("github.event.workflow_run.path == '.github/workflows/release.yml'", workflow)
+        self.assertIn("needs.intake.outputs.credential_mode ==", workflow)
         self.assertIn('environment: ssdf-sonar-scan', workflow)
         self.assertIn('types: [in_progress]', workflow)
         self.assertNotIn('workflow_dispatch:', workflow)

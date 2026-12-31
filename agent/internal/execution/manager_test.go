@@ -186,8 +186,14 @@ func TestPrepareRejectsEnhancedMalformedAndSharedBudget(t *testing.T) {
 			t.Fatal("bad command accepted")
 		}
 	}
-	if p := m.Prepare(&pb.ExecutionPrepare{ExecutionId: "enhanced", NodeId: "node", Command: "sh -s", Enhanced: true}); p.Error == "" {
-		t.Fatal("unsupported enhanced accepted")
+	for _, req := range []*pb.ExecutionPrepare{
+		{ExecutionId: "legacy", NodeId: "node", Command: "id", Enhanced: true},
+		{ExecutionId: "hash", NodeId: "node", Command: "sh -s", ScriptSha256: make([]byte, 32)},
+		{ExecutionId: "length", NodeId: "node", Command: "sh -s", ScriptLength: 1},
+	} {
+		if p := m.Prepare(req); p.Error == "" || p.Binding != nil {
+			t.Fatalf("legacy request %s was admitted as ordinary execution", req.ExecutionId)
+		}
 	}
 	for i := 0; i < 8; i++ {
 		prepare(t, m, string(rune('a'+i)), "exit 0")

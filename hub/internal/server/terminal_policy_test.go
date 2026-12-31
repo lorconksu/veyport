@@ -2,8 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,9 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wyiu/veyport/hub/internal/auditrecord"
-	"github.com/wyiu/veyport/hub/internal/authorization"
-	"github.com/wyiu/veyport/hub/internal/connmgr"
 	"github.com/wyiu/veyport/hub/internal/grpcserver"
 	"github.com/wyiu/veyport/hub/internal/model"
 	pb "github.com/wyiu/veyport/proto/veyport/v1"
@@ -122,49 +117,6 @@ func TestActualWebInputRevalidatesAfterRequestBody(t *testing.T) {
 			t.Fatal("covered raw input reached agent")
 		}
 	default:
-	}
-}
-
-type policyCommitFailureEvidence struct{ authorization.Evidence }
-
-func (e policyCommitFailureEvidence) Preserve(ctx context.Context, raw []byte) (string, error) {
-	var event auditrecord.Envelope
-	if err := json.Unmarshal(raw, &event); err != nil {
-		return "", err
-	}
-	if event.EventType == auditrecord.PolicyCommit {
-		return "", errors.New("local fixture commit outage")
-	}
-	return e.Evidence.Preserve(ctx, raw)
-}
-func TestActualWebPendingEnhancedCommitFailureClosesUnattachedShell(t *testing.T) {
-	h := newGovernanceHTTP(t)
-	h.s.connMgr = connmgr.New()
-	h.s.pending = grpcserver.NewPendingRequests()
-	h.s.terminalSessions = grpcserver.NewTerminalSessions()
-	stream := &policyTerminalStream{messages: make(chan *pb.HubMessage, 10), pending: h.s.pending, node: "synthetic-node", ack: true}
-	h.s.connMgr.Register("synthetic-node", stream)
-	t.Cleanup(func() { h.s.connMgr.Unregister("synthetic-node") })
-	raw := h.call(t, "POST", "/api/servers/synthetic-node/terminal/sessions", "officer", map[string]int{"cols": 80, "rows": 24}, http.StatusCreated)
-	var shell model.TerminalSessionResponse
-	decodeResult(t, raw, &shell)
-	if nextPolicyTerminalMessage(t, stream).GetTerminalOpenRequest() == nil {
-		t.Fatal("initial Standard web shell did not open")
-	}
-	change := h.approve(t, h.request(t, h.bootstrapPayload(), 1))
-	h.s.securityTransition.Evidence = policyCommitFailureEvidence{h.s.securityTransition.Evidence}
-	h.apply(t, change, http.StatusBadRequest)
-	state, err := h.s.store.GetPolicyState()
-	if err != nil || state.Pending == nil || state.Active.Version != 1 {
-		t.Fatalf("expected failed pending Enhanced transition: %+v %v", state, err)
-	}
-	info, ok := h.s.terminalSessions.Get("synthetic-node", shell.SessionID)
-	if !ok || !info.Closed {
-		t.Fatal("failed pending transition left unattached covered shell live")
-	}
-	close := nextPolicyTerminalMessage(t, stream).GetTerminalClose()
-	if close == nil || close.SessionId != shell.SessionID {
-		t.Fatal("unattached shell was not closed at pending boundary")
 	}
 }
 

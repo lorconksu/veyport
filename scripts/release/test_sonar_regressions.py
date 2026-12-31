@@ -159,6 +159,40 @@ class IntakeDeadlineTests(unittest.TestCase):
                 patch.object(bridge.time, 'sleep', side_effect=pause):
             return bridge.intake(api, event, root / 'intake', **kwargs)
 
+    def test_queue_transition_is_only_retryable_while_waiting_for_coverage(self):
+        for change in (False, True):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
+                root, api, clock = Path(directory), FakeAPI(), [0]
+                api.run['status'] = 'queued'
+                with self.assertRaises(ValueError):
+                    bridge.run_source(api, 123, 2, SOURCE)
+                def resume(seconds):
+                    clock[0] += seconds
+                    api.run['status'] = 'in_progress'
+                    if change:
+                        api.run['run_attempt'] += 1
+                if change:
+                    with self.assertRaises(ValueError):
+                        self.intake(api, root, clock, resume)
+                    self.assertFalse((root / 'intake').exists())
+                else:
+                    plan = self.intake(api, root, clock, resume)
+                    self.assertEqual(plan['source']['head_sha'], SOURCE)
+                self.assertEqual(clock[0], 15)
+
+    def test_duplicate_trigger_cannot_request_a_second_scan_or_transfer_inputs(self):
+        workflow = Path(bridge.__file__).resolve().parents[2] / bridge.WORKFLOW
+        text = workflow.read_text()
+        for title in ('Transfer validated scan inputs', 'Claim this source attempt before credential issuance'):
+            step = text.split('      - name: ' + title, 1)[1].split('      - ', 1)[0]
+            self.assertIn("if: steps.intake.outputs.source_key != ''", step)
+        self.assertIn("needs.intake.outputs.source_key != ''", text.split('\n  scan:', 1)[1])
+        with tempfile.TemporaryDirectory() as directory:
+            root, api = Path(directory), FakeAPI()
+            with patch.object(bridge, 'claims', return_value=[{'producer': {}}]), self.assertRaises(bridge.ExistingClaim):
+                self.intake(api, root, [0], self.fail)
+            self.assertFalse((root / 'intake').exists())
+
     def test_supported_slow_source_path_finishes_once_and_ready_path_has_no_delay(self):
         for ready_at in (0, 6900):
             with self.subTest(ready_at=ready_at), tempfile.TemporaryDirectory() as directory:
@@ -331,13 +365,16 @@ class CoverageWorkflowContractTests(unittest.TestCase):
         for command in ('prepare','descriptor'):
             self.assertRegex(trusted,command+r'[^\n]+ --timeout 300')
         self.assertIn('        timeout-minutes: 10',bridge_jobs['scan'])
-        self.assertEqual(minutes(jobs['sonar-coverage-attestation']), 10)
-        waits = [int(value) for value in re.findall(r'\bwait --revision [^\n]+ --timeout ([0-9]+)', jobs['sonarcloud'])]
-        capture = int(re.search(r'\bcapture --public-project-results [^\n]+ --timeout ([0-9]+)', jobs['sonarcloud'])[1])
-        self.assertEqual(waits, [10800, 120])
-        # Source may finish early while intake consumes its full budget.
-        self.assertGreaterEqual(waits[0], minutes(bridge_jobs['intake'])*60 + minutes(bridge_jobs['scan'])*60 + 20*60)
-        self.assertGreaterEqual(minutes(jobs['sonarcloud'])*60, sum(waits) + capture + 10*60)
+        if 'sonar-scan' in jobs:
+            for job,value in {'sonar-coverage-attestation':10,'sonar-context':10,'sonar-scan':190}.items():self.assertEqual(minutes(jobs[job]),value)
+            self.assertIn('--timeout 10800',jobs['sonar-scan'])
+            # Source can finish early while intake uses a legitimate throttle
+            # allowance. Do not subtract the maximum source duration as though
+            # it were a guaranteed minimum before the consumer starts.
+            self.assertGreaterEqual(10800,minutes(bridge_jobs['intake'])*60+30*60+10*60+10*60)
+            self.assertGreaterEqual(minutes(jobs['sonar-scan'])*60,10800+10*60)
+        else:
+            self.assertIn('Hold legacy stable-tag Sonar scans',jobs['sonarcloud-legacy'])
 
     def test_actual_integration_step_requires_both_reports_without_rerunning_tests(self):
         text=(self.root/'.github/workflows/ci.yml').read_text();job=workflow_jobs(text)['integration']

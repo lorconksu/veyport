@@ -52,7 +52,7 @@ func TestBreakGlassAuditProvenanceRequiredThroughoutRecovery(t *testing.T) {
 			if err := f.s.UpdateUserTOTP(u.ID, &secret, false, u.TokenGeneration); !errors.Is(err, store.ErrProtectedChange) {
 				t.Fatalf("MFA setup accepted invalid audit: %v", err)
 			}
-			if _, err := f.s.CompleteApprovedPasswordRecoveryAudited(store.PasswordRecoverySnapshot{UserID: u.ID, PasswordHash: u.PasswordHash, SecurityRevision: u.SecurityRevision, TokenGeneration: u.TokenGeneration}, "permanent", now, 1, f.entry); !errors.Is(err, store.ErrProtectedChange) {
+			if _, err := f.s.CompleteBreakGlassPasswordRecovery(store.PasswordRecoverySnapshot{UserID: u.ID, PasswordHash: u.PasswordHash, SecurityRevision: u.SecurityRevision, TokenGeneration: u.TokenGeneration}, "permanent", now, 1, f.entry); !errors.Is(err, store.ErrProtectedChange) {
 				t.Fatalf("password completion accepted invalid audit: %v", err)
 			}
 			if err := f.s.CompleteTOTPSetup(u, "validated", "permanent", now, 1, f.entry, managementAudit(u.ID, u.ID, model.AuditUserTOTPEnabled)); !errors.Is(err, store.ErrProtectedChange) {

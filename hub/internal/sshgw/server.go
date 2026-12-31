@@ -21,7 +21,6 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/wyiu/veyport/hub/internal/authorization"
 	"github.com/wyiu/veyport/hub/internal/connmgr"
 	"github.com/wyiu/veyport/hub/internal/grpcserver"
 	"github.com/wyiu/veyport/hub/internal/model"
@@ -74,9 +73,6 @@ var errUsernameFormat = errors.New("ssh username is not of the form <veyport-use
 type Config struct {
 	// Store is the hub datastore, used for live authorization and audit.
 	Store *store.Store
-	// SecurityTransition supplies the immutable local enrollment identity. The
-	// gateway performs no external archive calls while validating live policy.
-	SecurityTransition authorization.TransitionConfig
 	// UserCA is the trust root for user certificates. Nil disables the
 	// listener (corrupt-key case, FR-006).
 	UserCA *userca.UserCA
@@ -114,7 +110,6 @@ type Config struct {
 	// ExecutionConsumerTimeout can shorten the default one-minute blocked
 	// write budget. It never imposes an idle timeout on quiet commands.
 	ExecutionConsumerTimeout time.Duration
-	ProtectedExecution       *ProtectedExecutionConfig
 }
 
 // Server is the SSH gateway listener. The zero value is not usable; build one
@@ -127,27 +122,18 @@ type Server struct {
 	conns    map[net.Conn]struct{}
 	closing  bool
 
-	wg             sync.WaitGroup
-	ready          chan struct{}
-	readyOnce      sync.Once
-	evidenceCancel context.CancelFunc
-	evidenceWake   chan struct{}
+	wg        sync.WaitGroup
+	ready     chan struct{}
+	readyOnce sync.Once
 }
 
 // New builds a gateway from cfg. It performs no I/O; call Start to listen.
 func New(cfg Config) *Server {
 	return &Server{
-		cfg:          cfg,
-		conns:        make(map[net.Conn]struct{}),
-		ready:        make(chan struct{}),
-		evidenceWake: make(chan struct{}, 1),
+		cfg:   cfg,
+		conns: make(map[net.Conn]struct{}),
+		ready: make(chan struct{}),
 	}
-}
-
-func (s *Server) securityService() *authorization.Service {
-	service := authorization.New(s.cfg.Store)
-	_ = service.ConfigureExecutionPolicy(s.cfg.SecurityTransition)
-	return service
 }
 
 // Start binds the listener and serves connections until Stop is called. It
@@ -158,13 +144,12 @@ func (s *Server) securityService() *authorization.Service {
 // (FR-006, FR-015). Only a genuine bind failure is returned as an error.
 func (s *Server) Start() error {
 	if s.cfg.Store != nil {
-		if err := authorization.New(s.cfg.Store).ConfigureExecutionPolicy(s.cfg.SecurityTransition); err != nil {
+		if err := s.cfg.Store.CheckStandardAudit(); err != nil {
 			s.closeUnusedListener()
 			s.markReady()
-			return fmt.Errorf("configure execution policy continuity: %w", err)
+			return fmt.Errorf("verify Standard audit policy: %w", err)
 		}
 	}
-	s.startEvidenceRecovery()
 	lis, err := s.listen()
 	s.markReady()
 	if err != nil {
@@ -287,9 +272,6 @@ func (s *Server) Stop(ctx context.Context) error {
 		return nil
 	}
 	s.closing = true
-	if s.evidenceCancel != nil {
-		s.evidenceCancel()
-	}
 	lis := s.listener
 	s.mu.Unlock()
 
@@ -327,8 +309,7 @@ func (s *Server) Addr() string {
 	return s.listener.Addr().String()
 }
 
-// Ready reports an actual bound gateway listener. It cannot approve protected
-// activation from configuration flags or key material alone.
+// Ready reports an actual bound gateway listener.
 func (s *Server) Ready() bool {
 	if s == nil {
 		return false

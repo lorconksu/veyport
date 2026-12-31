@@ -189,7 +189,7 @@ function GrantEditor({ app, onClose }: Readonly<{ app: ApplicationConfig; onClos
   const { grants: saveGrants } = useApplicationMutations()
   const current = data?.grants ?? []
   const choices = kind === 'role'
-    ? ['admin', 'auditor', 'viewer', 'security-officer', 'security-approver', 'original-reader']
+    ? ['admin', 'auditor', 'viewer']
     : kind === 'local_group' ? groupsQuery.data?.groups?.map(group => group.id) ?? []
       : kind === 'user' ? usersQuery.data?.users?.map(user => user.id) ?? [] : []
   const userNames = new Map((usersQuery.data?.users ?? []).map(user => [user.id, `${user.username} (${user.id})`]))

@@ -20,7 +20,7 @@ func (s *Store) CreateExecution(e *model.Execution) error {
 		return err
 	}
 	defer tx.Rollback()
-	_, err = tx.Exec(`INSERT INTO executions(id,actor_id,actor_name,actor_provider,node_id,node_name,requested_user,command_sha256,command_length,policy_version,enhanced,actor_person_id,actor_subject,policy_sha256,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, e.ID, e.ActorID, e.ActorName, e.ActorProvider, e.NodeID, e.NodeName, e.RequestedUser, e.CommandSHA256, e.CommandLength, executionPolicyVersion(e.PolicyVersion), e.Enhanced, e.ActorPersonID, e.ActorSubject, e.PolicySHA256, now, now)
+	_, err = tx.Exec(`INSERT INTO executions(id,actor_id,actor_name,actor_provider,node_id,node_name,requested_user,command_sha256,command_length,policy_version,actor_person_id,actor_subject,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, e.ID, e.ActorID, e.ActorName, e.ActorProvider, e.NodeID, e.NodeName, e.RequestedUser, e.CommandSHA256, e.CommandLength, executionPolicyVersion(e.PolicyVersion), e.ActorPersonID, e.ActorSubject, now, now)
 	if err != nil {
 		return fmt.Errorf("create execution: %w", err)
 	}
@@ -49,7 +49,7 @@ func (s *Store) PrepareExecution(id string, p model.ExecutionPreparation) error 
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`UPDATE executions SET preparation=?,state='prepared',updated_at=? WHERE id=? AND state='submitted'`, string(data), now, id)
+	res, err := tx.Exec(`UPDATE executions SET preparation=?,state='prepared',updated_at=? WHERE id=? AND enhanced=0 AND state='submitted'`, string(data), now, id)
 	if err = executionUpdated(res, err); err != nil {
 		return err
 	}
@@ -102,7 +102,7 @@ func (s *Store) MarkExecutionRunning(id string) error {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`UPDATE executions SET state='running',updated_at=? WHERE id=? AND state='dispatching'`, now, id)
+	res, err := tx.Exec(`UPDATE executions SET state='running',updated_at=? WHERE id=? AND enhanced=0 AND state='dispatching'`, now, id)
 	if err = executionUpdated(res, err); err != nil {
 		return err
 	}
@@ -128,7 +128,7 @@ func (s *Store) FinishExecution(id, state string, exitCode *int32, signal, reaso
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`UPDATE executions SET state=?,evidence_state=CASE WHEN evidence_state='permanently_incomplete' THEN evidence_state WHEN enhanced=1 THEN 'completion_unconfirmed' ELSE ? END,exit_code=?,signal=?,reason=?,updated_at=?,finished_at=? WHERE id=? AND finished_at IS NULL`, state, evidence, exitCode, signal, reason, now, now, id)
+	res, err := tx.Exec(`UPDATE executions SET state=?,evidence_state=CASE WHEN evidence_state='permanently_incomplete' THEN evidence_state ELSE ? END,exit_code=?,signal=?,reason=?,updated_at=?,finished_at=? WHERE id=? AND enhanced=0 AND finished_at IS NULL`, state, evidence, exitCode, signal, reason, now, now, id)
 	if err = executionUpdated(res, err); err != nil {
 		return err
 	}
@@ -138,7 +138,7 @@ func (s *Store) FinishExecution(id, state string, exitCode *int32, signal, reaso
 	return tx.Commit()
 }
 
-const executionColumns = `id,actor_id,actor_name,actor_provider,node_id,node_name,requested_user,command_sha256,command_length,policy_version,preparation,state,evidence_state,exit_code,signal,reason,created_at,updated_at,finished_at,enhanced,actor_person_id,actor_subject,policy_sha256,script_sha256,script_length,admission_event_id,admission_record_sha256,admission_receipt,admission_disposition`
+const executionColumns = `id,actor_id,actor_name,actor_provider,node_id,node_name,requested_user,command_sha256,command_length,policy_version,preparation,state,evidence_state,exit_code,signal,reason,created_at,updated_at,finished_at,actor_person_id,actor_subject`
 
 func (s *Store) GetExecution(id string) (*model.Execution, error) {
 	return scanExecution(s.db.QueryRow("SELECT "+executionColumns+" FROM executions WHERE id=?", id))
@@ -151,7 +151,7 @@ func scanExecution(row executionScanner) (*model.Execution, error) {
 	var preparation, created, updated string
 	var finished sql.NullString
 	var code sql.NullInt32
-	err := row.Scan(&e.ID, &e.ActorID, &e.ActorName, &e.ActorProvider, &e.NodeID, &e.NodeName, &e.RequestedUser, &e.CommandSHA256, &e.CommandLength, &e.PolicyVersion, &preparation, &e.State, &e.EvidenceState, &code, &e.Signal, &e.Reason, &created, &updated, &finished, &e.Enhanced, &e.ActorPersonID, &e.ActorSubject, &e.PolicySHA256, &e.ScriptSHA256, &e.ScriptLength, &e.AdmissionEventID, &e.AdmissionRecordSHA256, &e.AdmissionReceipt, &e.AdmissionDisposition)
+	err := row.Scan(&e.ID, &e.ActorID, &e.ActorName, &e.ActorProvider, &e.NodeID, &e.NodeName, &e.RequestedUser, &e.CommandSHA256, &e.CommandLength, &e.PolicyVersion, &preparation, &e.State, &e.EvidenceState, &code, &e.Signal, &e.Reason, &created, &updated, &finished, &e.ActorPersonID, &e.ActorSubject)
 	if err != nil {
 		return nil, err
 	}
@@ -173,11 +173,11 @@ func (s *Store) ReconcileExecutions() error {
 		return err
 	}
 	defer tx.Rollback()
-	_, err = tx.Exec(`INSERT INTO execution_events(id,execution_id,sequence,event_type,created_at) SELECT lower(hex(randomblob(16))),e.id,COALESCE(MAX(ev.sequence)+1,0),CASE WHEN e.state IN ('dispatching','running') THEN 'outcome_unknown' ELSE 'cancelled' END,? FROM executions e LEFT JOIN execution_events ev ON ev.execution_id=e.id WHERE e.finished_at IS NULL GROUP BY e.id`, now)
+	_, err = tx.Exec(`INSERT INTO execution_events(id,execution_id,sequence,event_type,created_at) SELECT lower(hex(randomblob(16))),e.id,COALESCE(MAX(ev.sequence)+1,0),CASE WHEN e.state IN ('dispatching','running') THEN 'outcome_unknown' ELSE 'cancelled' END,? FROM executions e LEFT JOIN execution_events ev ON ev.execution_id=e.id WHERE e.enhanced=0 AND e.finished_at IS NULL GROUP BY e.id`, now)
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(`UPDATE executions SET state=CASE WHEN state IN ('dispatching','running') THEN 'outcome_unknown' ELSE 'cancelled' END,evidence_state=CASE WHEN evidence_state='permanently_incomplete' THEN evidence_state WHEN state IN ('dispatching','running') OR enhanced=1 THEN 'completion_unconfirmed' ELSE evidence_state END,reason='hub restarted',updated_at=?,finished_at=? WHERE finished_at IS NULL`, now, now)
+	_, err = tx.Exec(`UPDATE executions SET state=CASE WHEN state IN ('dispatching','running') THEN 'outcome_unknown' ELSE 'cancelled' END,evidence_state=CASE WHEN evidence_state='permanently_incomplete' THEN evidence_state WHEN state IN ('dispatching','running') THEN 'completion_unconfirmed' ELSE evidence_state END,reason='hub restarted',updated_at=?,finished_at=? WHERE enhanced=0 AND finished_at IS NULL`, now, now)
 	if err != nil {
 		return err
 	}
@@ -185,7 +185,7 @@ func (s *Store) ReconcileExecutions() error {
 }
 
 func (s *Store) MarkExecutionEvidenceIncomplete(id string) error {
-	_, err := s.db.Exec(`UPDATE executions SET evidence_state='completion_unconfirmed' WHERE id=? AND evidence_state!='permanently_incomplete'`, id)
+	_, err := s.db.Exec(`UPDATE executions SET evidence_state='completion_unconfirmed' WHERE id=? AND enhanced=0 AND evidence_state!='permanently_incomplete'`, id)
 	return err
 }
 

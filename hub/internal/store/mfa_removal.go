@@ -9,7 +9,7 @@ import (
 )
 
 // removeUserTOTPConn is the common factor-removal boundary, including shell
-// break-glass and governed recovery. Call only inside an immediate transaction.
+// break-glass recovery. Call only inside an immediate transaction.
 // Revocation is durable so other Hub processes cannot retain credential authority.
 func removeUserTOTPConn(ctx context.Context, conn *sql.Conn, user string, actor *string, now time.Time) error {
 	result, err := conn.ExecContext(ctx, `UPDATE users SET totp_secret=NULL,totp_enabled=0,token_generation=token_generation+1,ssh_credential_generation=ssh_credential_generation+1,updated_at=? WHERE id=?`, now.UTC().Format(sqliteTimeFormat), user)

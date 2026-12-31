@@ -209,7 +209,7 @@ func (s *Server) handleCompletePasswordRecovery(w http.ResponseWriter, r *http.R
 		return
 	}
 	if protected {
-		_, err = s.store.CompleteApprovedPasswordRecoveryAudited(store.PasswordRecoverySnapshot{UserID: user.ID, PasswordHash: user.PasswordHash, SecurityRevision: user.SecurityRevision, TokenGeneration: user.TokenGeneration}, hash, s.now(), settings.PasswordHistoryCount, s.accountManagementAudit(r, user.ID, user.ID, model.AuditUserPasswordChanged), authority)
+		_, err = s.store.CompleteBreakGlassPasswordRecovery(store.PasswordRecoverySnapshot{UserID: user.ID, PasswordHash: user.PasswordHash, SecurityRevision: user.SecurityRevision, TokenGeneration: user.TokenGeneration}, hash, s.now(), settings.PasswordHistoryCount, s.accountManagementAudit(r, user.ID, user.ID, model.AuditUserPasswordChanged), authority)
 	} else {
 		_, err = s.store.ChangeLocalPassword(user, hash, s.now(), settings.PasswordHistoryCount, true, s.accountManagementAudit(r, user.ID, user.ID, model.AuditUserPasswordChanged), authority)
 	}

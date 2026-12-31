@@ -122,8 +122,7 @@ export async function apiFetch<T>(
   return res.json() as Promise<T>
 }
 
-// Original-access operations consume one-use authority. A 401 is returned to
-// the caller directly; automatic session refresh must not replay their request.
+// Return a 401 directly so automatic session refresh cannot replay a mutation.
 export function apiFetchOnce<T>(path: string, options: RequestInit = {}): Promise<T> {
   return apiFetch(path, options, false)
 }

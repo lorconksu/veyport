@@ -1,4 +1,4 @@
-.PHONY: dev-hub dev-web dev-web-lan build build-web embed-web build-hub build-agent build-vey build-audit artifact-manifest test test-hub test-agent test-cli test-proto vet clean proto
+.PHONY: dev-hub dev-web dev-web-lan build build-web embed-web build-hub build-agent build-vey artifact-manifest test test-hub test-agent test-cli test-proto vet clean proto
 
 # All binaries share the same linker-stamped version.
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
@@ -38,14 +38,7 @@ build-agent: proto
 	cd agent && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-X main.version=$(VERSION) -X main.revision=$(REVISION)" -o ../bin/veyport-agent-linux-amd64 ./cmd/veyport-agent/
 	cd agent && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags "-X main.version=$(VERSION) -X main.revision=$(REVISION)" -o ../bin/veyport-agent-linux-arm64 ./cmd/veyport-agent/
 
-# Optional archive services are artifacts; the default deployment starts none.
-build-audit: proto
-	cd hub && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-X main.version=$(VERSION)" -o ../bin/veyport-audit-ingest-linux-amd64 ./cmd/veyport-audit-ingest/
-	cd hub && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags "-X main.version=$(VERSION)" -o ../bin/veyport-audit-ingest-linux-arm64 ./cmd/veyport-audit-ingest/
-	cd hub && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-X main.version=$(VERSION)" -o ../bin/veyport-audit-export-linux-amd64 ./cmd/veyport-audit-export/
-	cd hub && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags "-X main.version=$(VERSION)" -o ../bin/veyport-audit-export-linux-arm64 ./cmd/veyport-audit-export/
-
-artifact-manifest: build-hub build-agent build-vey build-audit
+artifact-manifest: build-hub build-agent build-vey
 	python3 scripts/release/artifacts.py --directory bin --version "$(VERSION)" --revision "$(REVISION)" --smoke
 
 # vey CLI connector: cross-compiled, CGO-disabled, version-stamped binaries.

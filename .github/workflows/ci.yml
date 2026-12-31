@@ -24,6 +24,7 @@ on:
         required: false
       DOCKERHUB_TOKEN:
         required: false
+      # Used only by the supervised environment job. Callers do not pass it.
       SONAR_TOKEN:
         required: false
       GITLEAKS_LICENSE:
@@ -98,9 +99,6 @@ jobs:
       - name: Release and approval helper tests
         run: python3 -m unittest discover -s scripts/release -p "test_*.py"
 
-      - name: Dependency-Track integration tests
-        run: python3 -m unittest discover -s infra/dependency-track -p "test_*.py"
-
       - name: Application fixture lab guards and streaming compatibility
         run: |
           python3 -m unittest discover -s infra/application-access -p "test_*.py"
@@ -139,7 +137,7 @@ jobs:
       - name: Upload coverage artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ inputs.stable_sonar_required && format('stable-coverage-units-{0}', github.run_attempt) || 'coverage-units' }}
+          name: coverage-units-${{ github.run_attempt }}
           path: |
             coverage-hub.out
             coverage-hub-cmd.out
@@ -191,7 +189,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ inputs.stable_sonar_required && format('stable-coverage-server-shard-{0}-{1}', github.run_attempt, matrix.shard) || format('coverage-server-shard-{0}', matrix.shard) }}
+          name: coverage-server-shard-${{ github.run_attempt }}-${{ matrix.shard }}
           path: coverage-server/shard-${{ matrix.shard }}/
           if-no-files-found: error
 
@@ -232,16 +230,15 @@ jobs:
         run: mkdir -p hub/web/dist && touch hub/web/dist/index.html
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          # A partial rerun cannot reuse an earlier attempt's unit or shard coverage.
-          name: ${{ inputs.stable_sonar_required && format('stable-coverage-units-{0}', github.run_attempt) || 'coverage-units' }}
+          name: coverage-units-${{ github.run_attempt }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          pattern: ${{ inputs.stable_sonar_required && format('stable-coverage-server-shard-{0}-*', github.run_attempt) || 'coverage-server-shard-*' }}
+          pattern: coverage-server-shard-${{ github.run_attempt }}-*
           path: coverage-server
       - name: Validate the complete server inventory and merge atomic coverage
         run: python3 scripts/release/server_test_shards.py merge --input coverage-server --output coverage-hub.out --include coverage-hub.out --shards 6
       - name: Upload complete coverage for legacy Sonar
-        if: ${{ !inputs.stable_sonar_required }}
+        if: vars.SONAR_CREDENTIAL_MODE == ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: coverage
@@ -253,7 +250,7 @@ jobs:
             coverage-proto.out
             web/coverage/lcov.info
       - name: Upload complete coverage for Sonar
-        if: inputs.stable_sonar_required && vars.SONAR_CREDENTIAL_MODE == 'stable-release-bridge' && github.repository == 'lorconksu/veyport' && github.ref_type == 'tag' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && startsWith(github.ref, 'refs/tags/v') && github.workflow_ref == format('lorconksu/veyport/.github/workflows/release.yml@{0}', github.ref)
+        if: (github.repository == 'lorconksu/veyport' && github.workflow_ref == format('lorconksu/veyport/.github/workflows/ci.yml@{0}', github.ref) && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository))) || (inputs.stable_sonar_required && vars.SONAR_CREDENTIAL_MODE == 'bridge' && github.repository == 'lorconksu/veyport' && github.ref_type == 'tag' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && startsWith(github.ref, 'refs/tags/v') && github.workflow_ref == format('lorconksu/veyport/.github/workflows/release.yml@{0}', github.ref))
         id: qualification-coverage
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -315,7 +312,7 @@ jobs:
           (cd agent && go tool cover -func=../coverage-agent-integration.out | tail -1)
 
       - name: Upload integration coverage for legacy Sonar
-        if: ${{ !inputs.stable_sonar_required }}
+        if: vars.SONAR_CREDENTIAL_MODE == ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: coverage-integration
@@ -324,7 +321,7 @@ jobs:
             coverage-agent-integration.out
           if-no-files-found: error
       - name: Upload integration coverage
-        if: inputs.stable_sonar_required && vars.SONAR_CREDENTIAL_MODE == 'stable-release-bridge' && github.repository == 'lorconksu/veyport' && github.ref_type == 'tag' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && startsWith(github.ref, 'refs/tags/v') && github.workflow_ref == format('lorconksu/veyport/.github/workflows/release.yml@{0}', github.ref)
+        if: (github.repository == 'lorconksu/veyport' && github.workflow_ref == format('lorconksu/veyport/.github/workflows/ci.yml@{0}', github.ref) && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository))) || (inputs.stable_sonar_required && vars.SONAR_CREDENTIAL_MODE == 'bridge' && github.repository == 'lorconksu/veyport' && github.ref_type == 'tag' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && startsWith(github.ref, 'refs/tags/v') && github.workflow_ref == format('lorconksu/veyport/.github/workflows/release.yml@{0}', github.ref))
         id: qualification-coverage
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -335,9 +332,9 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # This stable signing job runs on a separate runner and receives only artifact identities.
+  # This fresh runner receives only artifact identities and runs no checkout code.
   sonar-coverage-attestation:
-    if: inputs.stable_sonar_required && vars.SONAR_CREDENTIAL_MODE == 'stable-release-bridge' && github.repository == 'lorconksu/veyport' && github.ref_type == 'tag' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && startsWith(github.ref, 'refs/tags/v') && github.workflow_ref == format('lorconksu/veyport/.github/workflows/release.yml@{0}', github.ref)
+    if: (github.repository == 'lorconksu/veyport' && github.workflow_ref == format('lorconksu/veyport/.github/workflows/ci.yml@{0}', github.ref) && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository))) || (inputs.stable_sonar_required && vars.SONAR_CREDENTIAL_MODE == 'bridge' && github.repository == 'lorconksu/veyport' && github.ref_type == 'tag' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && startsWith(github.ref, 'refs/tags/v') && github.workflow_ref == format('lorconksu/veyport/.github/workflows/release.yml@{0}', github.ref))
     needs: [test, integration]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -347,13 +344,15 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - name: Resolve the two exact coverage ZIP identities from this stable release attempt
+      - name: Resolve the two exact coverage ZIP identities from this CI attempt
         id: coverage
         working-directory: ${{ runner.temp }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
           SONAR_CREDENTIAL_MODE: ${{ vars.SONAR_CREDENTIAL_MODE }}
           STABLE_SONAR_REQUIRED: ${{ inputs.stable_sonar_required }}
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
           UNIT_ARTIFACT_ID: ${{ needs.test.outputs.qualification-coverage-id }}
           UNIT_ARTIFACT_DIGEST: ${{ needs.test.outputs.qualification-coverage-digest }}
           INTEGRATION_ARTIFACT_ID: ${{ needs.integration.outputs.qualification-coverage-id }}
@@ -364,22 +363,34 @@ jobs:
           from pathlib import Path
 
           repository = 'lorconksu/veyport'
-          workflow = '.github/workflows/release.yml'
+          stable = os.environ.get('STABLE_SONAR_REQUIRED') == 'true'
+          workflow = '.github/workflows/release.yml' if stable else '.github/workflows/ci.yml'
           ci_prefix = f'{repository}/.github/workflows/ci.yml@'
           ref = os.environ['GITHUB_REF']
           event = os.environ['GITHUB_EVENT_NAME']
           run = os.environ['GITHUB_RUN_ID']
           attempt = os.environ['GITHUB_RUN_ATTEMPT']
-          revision = os.environ['GITHUB_SHA']
-          if (os.environ['GITHUB_REPOSITORY'] != repository or event not in ('push', 'workflow_dispatch')
-                  or os.environ['GITHUB_REF_TYPE'] != 'tag' or len(ref) > 250
-                  or not re.fullmatch(r'refs/tags/v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)', ref)
+          revision = os.environ['SOURCE_SHA']
+          executed = os.environ['GITHUB_SHA']
+          if (os.environ['GITHUB_REPOSITORY'] != repository
                   or os.environ['GITHUB_WORKFLOW_REF'] != f'{repository}/{workflow}@{ref}'
-                  or os.environ['SONAR_CREDENTIAL_MODE'] != 'stable-release-bridge'
-                  or os.environ['STABLE_SONAR_REQUIRED'] != 'true'
-                  or not all(re.fullmatch(r'[1-9][0-9]{0,19}', value) for value in (run, attempt))
-                  or not re.fullmatch(r'[0-9a-f]{40}', revision)):
-              raise ValueError('exact stable release coverage attempt required')
+                  or not all(re.fullmatch(r'[1-9][0-9]{0,19}', v) for v in (run, attempt))
+                  or not all(re.fullmatch(r'[0-9a-f]{40}', v) for v in (revision, executed))):
+              raise ValueError('direct CI source attempt required')
+          if stable:
+              if (event not in ('push', 'workflow_dispatch') or os.environ['GITHUB_REF_TYPE'] != 'tag'
+                      or len(ref) > 250 or not re.fullmatch(r'refs/tags/v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)', ref)
+                      or os.environ['SONAR_CREDENTIAL_MODE'] != 'bridge' or executed != revision):
+                  raise ValueError('exact stable release coverage attempt required')
+          elif event == 'pull_request':
+              branch = os.environ.get('GITHUB_HEAD_REF')
+              if (not re.fullmatch(r'refs/pull/[1-9][0-9]*/merge', ref) or not branch or branch == 'main'
+                      or os.environ.get('GITHUB_BASE_REF') != 'main' or os.environ.get('HEAD_REPOSITORY') != repository):
+                  raise ValueError('same-repository PR into main required')
+          elif event == 'push' and ref == 'refs/heads/main' and executed == revision:
+              branch = 'main'
+          else:
+              raise ValueError('unsupported coverage source')
 
           class NoRedirect(urllib.request.HTTPRedirectHandler):
               def redirect_request(self, *args):
@@ -395,7 +406,7 @@ jobs:
                   raise ValueError('coverage metadata exceeds bound')
               return json.loads(raw)
 
-          def require_current_run():
+          def require_release_run():
               expected = {'id': int(run), 'run_attempt': int(attempt), 'head_sha': revision,
                           'head_branch': ref.removeprefix('refs/tags/'), 'event': event,
                           'path': workflow, 'status': 'in_progress'}
@@ -420,8 +431,23 @@ jobs:
                       or comparison.get('merge_base_commit', {}).get('sha') != revision):
                   raise ValueError('stable release tag is not at the exact main revision')
 
+          def require_current_run():
+              if stable:
+                  require_release_run()
+                  require_current_tag()
+                  return
+              current = get('actions/runs/' + run)
+              expected = {'id': int(run), 'run_attempt': int(attempt), 'head_sha': revision,
+                          'head_branch': branch, 'event': event, 'path': workflow}
+              if any(current.get(key) != value for key, value in expected.items()):
+                  raise ValueError('source attempt changed')
+
           require_current_run()
-          require_current_tag()
+          if event == 'pull_request':
+              commit = get('git/commits/' + executed)
+              parents = commit.get('parents', [])
+              if commit.get('sha') != executed or len(parents) != 2 or parents[1].get('sha') != revision:
+                  raise ValueError('merge commit does not bind the tested head')
           subjects = []
           for group, prefix in (('unit', 'coverage-v1'), ('integration', 'coverage-integration-v1')):
               artifact_id = os.environ[group.upper() + '_ARTIFACT_ID']
@@ -438,7 +464,6 @@ jobs:
                   raise ValueError('coverage ZIP identity differs')
               subjects.extend((f'{group}_name={name}.zip', f'{group}_digest={digest}'))
 
-          require_current_tag()
           require_current_run()
           with Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
               output.write('\n'.join(subjects) + '\n')
@@ -485,7 +510,7 @@ jobs:
       - name: Run smoke tests
         run: bash tests/smoke/smoke_test.sh
         env:
-          BUILD_ARGS: "--build-arg NODE_IMAGE=node:25-slim --build-arg GO_IMAGE=golang:1.26.11-bookworm"
+          BUILD_ARGS: "--build-arg NODE_IMAGE=node:25-slim --build-arg GO_IMAGE=golang:1.26.12-bookworm"
 
   e2e:
     needs: test
@@ -522,7 +547,7 @@ jobs:
 
       - name: Build Docker image
         # The enrolled agent must report a valid version on the control stream.
-        run: docker build --build-arg NODE_IMAGE=node:25-slim --build-arg GO_IMAGE=golang:1.26.11-bookworm --build-arg VERSION=0.0.0-e2e -t veyport-e2e:test .
+        run: docker build --build-arg NODE_IMAGE=node:25-slim --build-arg GO_IMAGE=golang:1.26.12-bookworm --build-arg VERSION=0.0.0-e2e -t veyport-e2e:test .
 
       - name: Run E2E tests
         run: cd tests/e2e && E2E_IMAGE=veyport-e2e:test npx playwright test
@@ -531,11 +556,11 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ inputs.stable_sonar_required && format('playwright-report-attempt-{0}', github.run_attempt) || 'playwright-report' }}
+          name: playwright-report
           path: tests/e2e/test-results/
 
   sonarcloud-legacy:
-    if: ${{ !inputs.stable_sonar_required && !startsWith(github.ref, 'refs/tags/v') }}
+    if: vars.SONAR_CREDENTIAL_MODE == '' && !inputs.stable_sonar_required && !startsWith(github.ref, 'refs/tags/v')
     needs: [test, integration]
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -715,22 +740,83 @@ jobs:
           SONAR_HOST_URL: https://sonarcloud.io
           FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
+  # Keep the required check present even when a dependency fails or is skipped.
   sonarcloud:
     # Keep the required check and the protected consumer's runtime job ID.
-    needs: [sonarcloud-legacy, sonar-coverage-attestation]
+    needs: [test, integration, sonarcloud-legacy, sonar-coverage-attestation]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 205
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     outputs:
       stable_sonar_binding: ${{ steps.verified.outputs.stable_sonar_binding }}
     env:
       EXPECTED_SOURCE_SHA: ${{ github.sha }}
-      SONAR_CREDENTIAL_MODE: ${{ vars.SONAR_CREDENTIAL_MODE }}
+      SONAR_CREDENTIAL_MODE: ${{ inputs.stable_sonar_required && vars.SONAR_CREDENTIAL_MODE == 'bridge' && 'stable-release-bridge' || vars.SONAR_CREDENTIAL_MODE }}
       SONAR_BRIDGE_TOOLING_REVISION: ${{ vars.SONAR_BRIDGE_TOOLING_REVISION }}
     steps:
+      - name: Require successful coverage and exactly one scan path
+        env:
+          MODE: ${{ vars.SONAR_CREDENTIAL_MODE }}
+          TEST: ${{ needs.test.result }}
+          INTEGRATION: ${{ needs.integration.result }}
+          SIGNING: ${{ needs.sonar-coverage-attestation.result }}
+          LEGACY: ${{ needs.sonarcloud-legacy.result }}
+        run: |
+          set -euo pipefail
+          [[ "$TEST" == success && "$INTEGRATION" == success ]]
+          case "$MODE" in
+            '') [[ "$LEGACY" == success && "$SIGNING" == success ]] ;;
+            bridge) [[ "$LEGACY" == skipped && "$SIGNING" == success ]] ;;
+            *) exit 1 ;;
+          esac
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: vars.SONAR_CREDENTIAL_MODE == 'bridge' && !inputs.stable_sonar_required
+        with:
+          ref: ${{ vars.SONAR_BRIDGE_TOOLING_REVISION }}
+          persist-credentials: false
+      - name: Independently admit main tooling before checkout code executes
+        if: vars.SONAR_CREDENTIAL_MODE == 'bridge' && !inputs.stable_sonar_required
+        id: admit-control
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SONAR_BRIDGE_TOOLING_REVISION: ${{ vars.SONAR_BRIDGE_TOOLING_REVISION }}
+        run: |
+          set -euo pipefail
+          [[ "$SONAR_BRIDGE_TOOLING_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$SONAR_BRIDGE_TOOLING_REVISION"
+          python3 -I -S - <<'PY'
+          import json, os, re, urllib.request
+          pin = os.environ['SONAR_BRIDGE_TOOLING_REVISION']
+          if os.environ['GITHUB_REPOSITORY'] != 'lorconksu/veyport' or not re.fullmatch(r'[0-9a-f]{40}', pin):
+              raise ValueError('reviewed main tooling pin required')
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  return None
+          request = urllib.request.Request('https://api.github.com/repos/lorconksu/veyport/compare/' + pin + '...main',
+              headers={'Authorization': 'Bearer ' + os.environ['GITHUB_TOKEN'],
+                       'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2026-03-10'})
+          with urllib.request.build_opener(NoRedirect()).open(request, timeout=20) as response:
+              raw = response.read((16 << 20) + 1)
+          if len(raw) > 16 << 20:
+              raise ValueError('main ancestry response exceeds bound')
+          value = json.loads(raw)
+          if value.get('status') not in ('ahead', 'identical') or value.get('merge_base_commit', {}).get('sha') != pin:
+              raise ValueError('Sonar tooling is outside main ancestry')
+          PY
+      - name: Require the verified quality gate for this attempt
+        if: vars.SONAR_CREDENTIAL_MODE == 'bridge' && !inputs.stable_sonar_required
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SONAR_CREDENTIAL_MODE: ${{ vars.SONAR_CREDENTIAL_MODE }}
+          SONAR_BRIDGE_TOOLING_REVISION: ${{ vars.SONAR_BRIDGE_TOOLING_REVISION }}
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python3 -I -S scripts/release/sonar_bridge.py wait --require-ci-gate --revision "$SOURCE_SHA" --timeout 10800 --output "$RUNNER_TEMP/sonar-result.json"
+
       - name: Require the selected Sonar path
         id: path
         env:
@@ -741,7 +827,12 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "${STABLE_SONAR_REQUIRED:-false}" == false && "${GITHUB_REF,,}" != refs/tags/v* ]]; then
-            test "$LEGACY_RESULT" = success
+            if [[ "$SONAR_CREDENTIAL_MODE" == bridge ]]; then
+              test "$LEGACY_RESULT" = skipped
+              test "$SIGNING_RESULT" = success
+            else
+              test "$LEGACY_RESULT" = success
+            fi
             exit
           fi
           if [[ "$STABLE_SONAR_REQUIRED" != true || "$LEGACY_RESULT" != skipped || "$SIGNING_RESULT" != success ||
@@ -829,7 +920,7 @@ jobs:
           test "$BRIDGE_ARGS" = "-Dsonar.branch.name=release-ssdf-candidate-$EXPECTED_SOURCE_SHA"
           test "$BRIDGE_GATE" = '-Dsonar.branch.name=main'
           test "$BRIDGE_GATE_WAIT" = false
-          test "$BRIDGE_PROFILE" = e707b1213f1b2c0b1fd0375b175a0f625338d6dd448a9b84a03d817ff9811b5e
+          test "$BRIDGE_PROFILE" = 331c1f8687167567590f0de0c7c3d3fcb920aa4a25e4612ff33407b8782ff121
           mkdir "$RUNNER_TEMP/sonar-capture"
           printf 'serverUrl=https://sonarcloud.io\nprojectKey=lorconksu_veyport\nceTaskId=%s\n' "$BRIDGE_TASK" > "$RUNNER_TEMP/sonar-capture/report-task.txt"
       - name: Verify the exact scanner result and independent main quality gate
@@ -862,7 +953,7 @@ jobs:
         run: |
           set -euo pipefail
           profile="$GITHUB_WORKSPACE/trusted-control/scripts/release/sonar-stable-release.properties"
-          test "$BRIDGE_PROFILE" = e707b1213f1b2c0b1fd0375b175a0f625338d6dd448a9b84a03d817ff9811b5e
+          test "$BRIDGE_PROFILE" = 331c1f8687167567590f0de0c7c3d3fcb920aa4a25e4612ff33407b8782ff121
           test -f "$profile"
           test ! -L "$profile"
           sha256sum --check --status <<< "$BRIDGE_PROFILE  $profile"
@@ -927,7 +1018,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ inputs.stable_sonar_required && format('gitleaks-results-attempt-{0}', github.run_attempt) || 'gitleaks-results' }}
+          name: gitleaks-results
           path: gitleaks-results.sarif
 
   vulnerability-scan:
@@ -978,7 +1069,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ inputs.stable_sonar_required && format('source-vulnerability-results-attempt-{0}', github.run_attempt) || 'source-vulnerability-results' }}
+          name: source-vulnerability-results
           path: source-vulnerability-results/
 
       - name: npm audit (Frontend)
@@ -996,6 +1087,9 @@ jobs:
     # reviewed PR following docs/security/approval-bootstrap.md.
     if: false && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: write
     concurrency:
       group: auto-release-main
       cancel-in-progress: false

@@ -6,9 +6,9 @@
   },
   "schema": 2,
   "workflow_sha256": {
-    ".github/workflows/ci.yml": "e239f87fe816c57bcf1fca5a30b260b16da6ff617ec3161fe18933d3d9fcc3bb",
-    ".github/workflows/delivery.yml": "d1d7a80c184d079bdb530fa70fa4438d5b3b8d1548ebf53d3dd220bf9f702e69",
-    ".github/workflows/release.yml": "3e0d549e1d73afdd96c0aabc56eba30f5c0540c701c21b71a67a6975bfecd675",
-    ".github/workflows/staging.yml": "ff425327d2fc3d740b8a593cbe45e7ba1149a7b48848130ddbe2d3ade7504860"
+    ".github/workflows/ci.yml": "c5c75511a83aee0225124fda9e433860bd74658754309fb839068d9ab13a7387",
+    ".github/workflows/delivery.yml": "f5a88fd1601055ae0f3ad56d3900e0bc27b66d62eb17417bab75443a0bb7bc3d",
+    ".github/workflows/release.yml": "04a98af332119e23d9db2416669c258dcd2d22e28eef76e94740e4903456b4b7",
+    ".github/workflows/staging.yml": "b6782e10b954ae805db4129e0167e3e9e4c97f7fe130e5d8b7fbd87ed5b8e756"
   }
 }

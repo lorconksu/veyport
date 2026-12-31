@@ -93,7 +93,7 @@ jobs:
           sudo apt-get install -y clamav skopeo
           sudo systemctl stop clamav-freshclam
           sudo freshclam
-      - name: Build and scan exact images and every public binary
+      - name: Build and scan the exact image and every public binary
         env:
           VERSION: ${{ inputs.version }}
         run: bash scripts/release/scan_delivery.sh "$RUNNER_TEMP/delivery" "$VERSION" "$GITHUB_SHA"
@@ -167,7 +167,7 @@ jobs:
           if [ "$PROTOTYPE" = true ]; then args+=(--prototype); fi
           python3 scripts/release/metadata.py --version "$VERSION" --tag "$TAG" --revision "$GITHUB_SHA" --ref "$GITHUB_REF" "${args[@]}"
           bash scripts/release/publish_delivery.sh "$RUNNER_TEMP/delivery" "$TAG" "$VERSION" "$PROTOTYPE" "$GITHUB_SHA"
-      - name: Create release with checksummed optional and core binaries
+      - name: Create release with checksummed hub, agent and CLI binaries
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
@@ -181,7 +181,7 @@ jobs:
           import sys
           from pathlib import Path
           root=Path(sys.argv[1])
-          (root/'release-notes.md').write_text('Commit: `'+sys.argv[2]+'`\n\nExact scanned image digests:\n\n'+root.joinpath('published-images.txt').read_text()+'\nBinary hashes and scanner findings/classifications are attached. Completion of publication does not imply deployment or Enhanced qualification.\n')
+          (root/'release-notes.md').write_text('Commit: `'+sys.argv[2]+'`\n\nExact scanned image digest:\n\n'+root.joinpath('published-images.txt').read_text()+'\nBinary hashes and scanner findings/classifications are attached. Publication does not imply deployment.\n')
           PY
           args=()
           if [ "$PROTOTYPE" = true ]; then args+=(--prerelease); fi

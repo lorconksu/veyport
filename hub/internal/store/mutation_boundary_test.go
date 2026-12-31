@@ -164,7 +164,7 @@ func TestCredentialCompletionRechecksRecoveryDeadlinesBeforeCommit(t *testing.T)
 			}
 			u = mustGetUser(t, f.s, u.ID)
 			if operation == "protected MFA grant" {
-				if _, err := f.s.CompleteApprovedPasswordRecoveryAudited(store.PasswordRecoverySnapshot{UserID: u.ID, PasswordHash: u.PasswordHash, SecurityRevision: u.SecurityRevision, TokenGeneration: u.TokenGeneration}, "permanent", time.Now().UTC(), 5, managementAudit(u.ID, u.ID, model.AuditUserPasswordChanged)); err != nil {
+				if _, err := f.s.CompleteBreakGlassPasswordRecovery(store.PasswordRecoverySnapshot{UserID: u.ID, PasswordHash: u.PasswordHash, SecurityRevision: u.SecurityRevision, TokenGeneration: u.TokenGeneration}, "permanent", time.Now().UTC(), 5, managementAudit(u.ID, u.ID, model.AuditUserPasswordChanged)); err != nil {
 					t.Fatal(err)
 				}
 				u = mustGetUser(t, f.s, u.ID)
@@ -198,7 +198,7 @@ func TestCredentialCompletionRechecksRecoveryDeadlinesBeforeCommit(t *testing.T)
 				}
 				err = f.s.CompleteTOTPSetup(u, "enc:validated", hash, time.Now().UTC(), 5, managementAudit(u.ID, u.ID, model.AuditUserPasswordChanged), managementAudit(u.ID, u.ID, model.AuditUserTOTPEnabled), authority)
 			} else if protected {
-				_, err = f.s.CompleteApprovedPasswordRecoveryAudited(store.PasswordRecoverySnapshot{UserID: u.ID, PasswordHash: u.PasswordHash, SecurityRevision: u.SecurityRevision, TokenGeneration: u.TokenGeneration}, "replacement", time.Now().UTC(), 5, managementAudit(u.ID, u.ID, model.AuditUserPasswordChanged), authority)
+				_, err = f.s.CompleteBreakGlassPasswordRecovery(store.PasswordRecoverySnapshot{UserID: u.ID, PasswordHash: u.PasswordHash, SecurityRevision: u.SecurityRevision, TokenGeneration: u.TokenGeneration}, "replacement", time.Now().UTC(), 5, managementAudit(u.ID, u.ID, model.AuditUserPasswordChanged), authority)
 			} else {
 				_, err = f.s.ChangeLocalPassword(u, "replacement", time.Now().UTC(), 5, true, managementAudit(u.ID, u.ID, model.AuditUserPasswordChanged), authority)
 			}
@@ -296,7 +296,7 @@ func TestMutationAuthorityExpiresWhileWaitingForSQLiteWriter(t *testing.T) {
 							return s.CompleteTOTPSetup(u, "enc:validated", "forbidden", now, 5, entry, managementAudit(u.ID, u.ID, model.AuditUserTOTPEnabled))
 						}
 						if protected {
-							_, err := s.CompleteApprovedPasswordRecoveryAudited(store.PasswordRecoverySnapshot{UserID: u.ID, PasswordHash: u.PasswordHash, SecurityRevision: u.SecurityRevision, TokenGeneration: u.TokenGeneration}, "forbidden", now, 5, entry)
+							_, err := s.CompleteBreakGlassPasswordRecovery(store.PasswordRecoverySnapshot{UserID: u.ID, PasswordHash: u.PasswordHash, SecurityRevision: u.SecurityRevision, TokenGeneration: u.TokenGeneration}, "forbidden", now, 5, entry)
 							return err
 						}
 						_, err := s.ChangeLocalPassword(u, "forbidden", now, 5, true, entry)

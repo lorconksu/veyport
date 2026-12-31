@@ -23,7 +23,7 @@ REPO = {'id': 1188082218, 'full_name': 'lorconksu/veyport',
 OWNER = {'id': 13374789, 'login': 'lorconksu'}
 CHECKS = ['test', 'integration', 'smoke', 'e2e', 'vulnerability-scan', 'sonarcloud',
           'CodeQL', 'Analyze (actions)', 'Analyze (go)', 'Analyze (javascript-typescript)',
-          'Analyze (python)', 'Analyze (ruby)']
+          'Analyze (python)']
 # Literal lifecycle names are the integration contract, independent of the helper.
 STEPS = {
     'admission': ['Checkout trusted main controller', 'Admit exact owner request'],
@@ -32,13 +32,13 @@ STEPS = {
              'Setup Go', 'Setup Node',
              'Bootstrap authenticated packages and checksummed latest stable CLI',
              'Test trusted helper boundaries before credentials',
-             'Prepare eight dependency targets without credentials',
+             'Prepare seven dependency targets without credentials',
              'Scan current source and bound license controls',
              'Evaluate all findings and bound license controls',
              'Seal private evidence and generate allowlisted summary',
              'Bind protected merge evidence',
              'Upload only encrypted evidence and allowlisted aggregates',
-             'Remove public resolver workspace and private plaintext', 'Final policy and evidence gate'],
+             'Remove private plaintext', 'Final policy and evidence gate'],
     'verify': ['Checkout trusted main controller', 'Verify fresh protected merge evidence'],
 }
 
@@ -111,8 +111,7 @@ class AppReads:
                     'owner': copy.deepcopy(OWNER),
                     'permissions': {'contents': 'write', 'administration': 'read', 'metadata': 'read'}}
         self.repositories = [copy.deepcopy(REPO)]
-        # Public-safe raw GitHub API response captured 2026-11-16, not a baseline builder.
-        self.protection = json.loads((PATH.parent/'fixtures/github-main-protection-2022-11-28.json').read_bytes())
+        self.protection = _CONTEXT_SUPPORT.classic_after_ruby_retirement()
         self.rule = {'id': 777, 'target': 'branch', 'source_type': 'Repository', 'source': 'lorconksu/veyport',
                      'enforcement': 'active', 'bypass_actors': [{'actor_id': 999, 'actor_type': 'Integration',
                                                              'bypass_mode': 'pull_request'}],
@@ -172,7 +171,7 @@ class ProtectedMergeTests(unittest.TestCase):
              'packageManager': 'gomodules' if project.endswith('go.mod') else 'npm' if project.endswith('package.json') else 'pip'},
             0, project)} for project in policy.PROJECTS]
         state = {'source_sha': HEAD, 'control_sha': CONTROL, 'preparation_complete': True,
-                 'manifests_unchanged': True, 'versions': {'snyk': '1.1308.3', 'go': 'go1.26.11',
+                 'manifests_unchanged': True, 'versions': {'snyk': '1.1308.3', 'go': 'go1.26.12',
                  'node': 'v25.2.0', 'npm': '11.0.0', 'python': 'Python 3.12.9', 'age': 'v1.2.0'}}
         summary = policy.public_summary(state, {'projects': rows, 'license_controls': {'status': 'verified'}})
         raw, cipher = json.dumps(summary).encode(), b'age-encryption.org/v1\nsynthetic-ciphertext'
@@ -486,13 +485,25 @@ class ProtectedMergeTests(unittest.TestCase):
                 self.assertEqual(self.app.calls, [])
                 self.assertEqual(self.writer.writes, [])
 
-    def test_captured_classic_api_response_accepts_without_fabricated_fields(self):
+    def test_post_retirement_classic_requires_every_remaining_producer(self):
+        self.assertEqual(list(self.p.CHECK_CONTEXTS), CHECKS)
+        self.assertEqual(len(CHECKS), 11)
+        original = json.loads((PATH.parent/'fixtures/github-main-protection-2022-11-28.json').read_bytes())
+        with self.assertRaises(ValueError):
+            self.p.validate_classic(original)
+        for name in CHECKS:
+            incomplete = copy.deepcopy(self.app.protection)
+            status = incomplete['required_status_checks']
+            status['contexts'].remove(name)
+            status['checks'] = [row for row in status['checks'] if row['context'] != name]
+            with self.assertRaises(ValueError, msg=name):
+                self.p.validate_classic(incomplete)
         self.assertNotIn('restrictions', self.app.protection)
         self.assertIs(self.app.protection['required_signatures']['enabled'], False)
         try:
             self.p.validate_classic(self.app.protection)
         except ValueError:
-            self.fail('Unchanged captured GitHub classic protection must validate')
+            self.fail('The exact post-retirement protection must validate')
         admission = self.prepared()
         self.merge(admission)
         self.assertEqual(self.writer.writes, [(7, HEAD)])

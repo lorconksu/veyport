@@ -8,7 +8,6 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"sync"
 	"time"
@@ -87,9 +86,6 @@ type ExecutionSession struct {
 	inputClosed                        bool
 	inputMu                            sync.Mutex
 	startAttempted                     bool
-	enhanced                           bool
-	scriptHash                         []byte
-	scriptLength                       uint64
 	limits                             *pb.ExecutionLimits
 }
 
@@ -289,12 +285,6 @@ func (s *ExecutionSession) preparationExpiredLocked(now time.Time) bool {
 	return s.prepared == nil || s.prepared.Binding == nil || s.preparationDeadline.IsZero() || !now.Before(s.preparationDeadline) || s.prepared.Binding.ExpiresUnixMilli <= now.UnixMilli()
 }
 
-func (s *ExecutionSession) preparationExpired(now time.Time) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.preparationExpiredLocked(now)
-}
-
 func (s *ExecutionSession) WaitPrepared(ctx context.Context) (*pb.ExecutionPrepared, error) {
 	select {
 	case <-s.preparedReady:
@@ -367,7 +357,7 @@ func (s *ExecutionSession) DispatchChecked(beforeStart func() error) error {
 func (s *ExecutionSession) dispatchStandard(beforeStart func() error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.enhanced || s.preparationExpiredLocked(time.Now()) || !s.ticketUsed || s.dispatch || s.connection != s.registry.connections.GetConn(s.NodeID) || !executionConnectionOpen(s.connection) {
+	if s.preparationExpiredLocked(time.Now()) || !s.ticketUsed || s.dispatch || s.connection != s.registry.connections.GetConn(s.NodeID) || !executionConnectionOpen(s.connection) {
 		return errors.New("execution is not dispatchable")
 	}
 	select {
@@ -383,45 +373,17 @@ func (s *ExecutionSession) dispatchStandard(beforeStart func() error) error {
 
 type executionDispatch struct {
 	start       *pb.ExecutionStart
-	script      io.Reader
 	beforeStart func() error
 }
 
-func (es *ExecutionSessions) SupportsProtected(node string) bool {
-	es.mu.Lock()
-	defer es.mu.Unlock()
-	caps, ok := es.capabilities[node]
-	return ok && caps.capability.ProtectedScript && caps.connection == es.connections.GetConn(node) && executionConnectionOpen(caps.connection)
-}
-
-// Configure must run before preparation; exact limits and script binding are
-// preserved across collection, receipt validation and the stream dispatch.
-func (s *ExecutionSession) Configure(enhanced bool, hash []byte, length uint64, limits *pb.ExecutionLimits) error {
+// Configure fixes the limits before the agent prepares the command.
+func (s *ExecutionSession) Configure(limits *pb.ExecutionLimits) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.prepared != nil || s.prepareErr != nil || limits == nil || length > 16<<20 || (len(hash) != 0 && len(hash) != 32) {
+	if s.prepared != nil || s.prepareErr != nil || limits == nil {
 		return errors.New("invalid execution configuration")
 	}
-	s.enhanced = enhanced
-	s.scriptHash = append([]byte(nil), hash...)
-	s.scriptLength = length
 	s.limits = proto.Clone(limits).(*pb.ExecutionLimits)
-	return nil
-}
-func (s *ExecutionSession) DispatchProtected(receipt []byte, receiptExpiry int64, policy string, script io.Reader, beforeStart func() error) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.enhanced || s.preparationExpiredLocked(time.Now()) || !s.ticketUsed || s.dispatch || len(receipt) == 0 || len(receipt) > 16<<10 || receiptExpiry <= time.Now().UnixMilli() || receiptExpiry > s.prepared.Binding.ExpiresUnixMilli || beforeStart == nil || (len(s.scriptHash) != 0 && script == nil) || s.connection != s.registry.connections.GetConn(s.NodeID) || !executionConnectionOpen(s.connection) {
-		return errors.New("protected execution is not dispatchable")
-	}
-	select {
-	case <-s.done:
-		return errors.New(s.reason)
-	default:
-	}
-	s.dispatch = true
-	p := s.prepared
-	s.start <- executionDispatch{start: &pb.ExecutionStart{Binding: proto.Clone(p.Binding).(*pb.ExecutionBinding), CommandSha256: append([]byte(nil), p.CommandSha256...), IdentitySha256: append([]byte(nil), p.Identity.IdentitySha256...), Limits: proto.Clone(p.Limits).(*pb.ExecutionLimits), PolicyVersion: policy, AdmissionReceipt: append([]byte(nil), receipt...), AdmissionExpiresUnixMilli: receiptExpiry}, script: script, beforeStart: beforeStart}
 	return nil
 }
 

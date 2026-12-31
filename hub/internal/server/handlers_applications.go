@@ -320,7 +320,7 @@ func (s *Server) validApplicationGrants(grants []model.ApplicationGrant) bool {
 				return false
 			}
 		case "role":
-			if !model.IsValidRole(model.Role(g.SubjectID)) && g.SubjectID != string(model.RoleSecurityOfficer) && g.SubjectID != string(model.RoleSecurityApprover) && g.SubjectID != string(model.RoleOriginalReader) {
+			if !model.IsValidRole(model.Role(g.SubjectID)) {
 				return false
 			}
 		case "local_group":

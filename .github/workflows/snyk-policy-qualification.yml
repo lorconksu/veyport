@@ -43,7 +43,6 @@ jobs:
           chmod 700 "$candidate_root"
           : > "$candidate_root/config/npm-user.npmrc"
           : > "$candidate_root/config/npm-global.npmrc"
-          public_python_root="$(mktemp -d /tmp/veyport-snyk-public.XXXXXXXX)"
           {
             printf 'TRIAL_ROOT=%s\n' "$candidate_root"
             printf 'HOME=%s/home\n' "$candidate_root"
@@ -54,7 +53,6 @@ jobs:
             printf 'NPM_CONFIG_CACHE=%s/cache/npm\n' "$candidate_root"
             printf 'GOCACHE=%s/cache/go-build\n' "$candidate_root"
             printf 'GOMODCACHE=%s/cache/go-mod\n' "$candidate_root"
-            printf 'PUBLIC_PYTHON_ROOT=%s\n' "$public_python_root"
           } >> "$GITHUB_ENV"
 
       - name: Checkout reviewed diagnostic controller
@@ -84,7 +82,7 @@ jobs:
 
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: 1.26.11
+          go-version: 1.26.12
           cache: false
 
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -117,14 +115,14 @@ jobs:
             (umask 022; /usr/bin/python3.12 -m unittest discover -s scripts/security -p 'test_*.py')
           } >"$TRIAL_ROOT/raw/tests.stdout" 2>"$TRIAL_ROOT/raw/tests.stderr"
 
-      - name: Prepare eight dependency targets without credentials
+      - name: Prepare seven dependency targets without credentials
         shell: bash
         run: |
           set -euo pipefail
           umask 077
           /usr/bin/python3.12 -I -B "$CONTROL/scripts/security/snyk_policy.py" prepare \
             --source "$SOURCE" --control "$CONTROL" --sha "$SOURCE_SHA" --control-sha "$CONTROL_SHA" \
-            --root "$TRIAL_ROOT" --scanner "$TRIAL_ROOT/tools/snyk" --public-root "$PUBLIC_PYTHON_ROOT" \
+            --root "$TRIAL_ROOT" --scanner "$TRIAL_ROOT/tools/snyk" \
             >"$TRIAL_ROOT/raw/prepare.stdout" 2>"$TRIAL_ROOT/raw/prepare.stderr"
 
       - name: Verify live license controls and scan exact source
@@ -137,7 +135,7 @@ jobs:
           umask 077
           /usr/bin/python3.12 -I -B "$CONTROL/scripts/security/snyk_policy.py" scan \
             --source "$SOURCE" --control "$CONTROL" --sha "$SOURCE_SHA" --control-sha "$CONTROL_SHA" \
-            --root "$TRIAL_ROOT" --scanner "$TRIAL_ROOT/tools/snyk" --public-root "$PUBLIC_PYTHON_ROOT" \
+            --root "$TRIAL_ROOT" --scanner "$TRIAL_ROOT/tools/snyk" \
             >"$TRIAL_ROOT/raw/scan.stdout" 2>"$TRIAL_ROOT/raw/scan.stderr"
 
       - name: Evaluate all findings and bound license controls
@@ -149,7 +147,7 @@ jobs:
           umask 077
           /usr/bin/python3.12 -I -B "$CONTROL/scripts/security/snyk_policy.py" evaluate \
             --source "$SOURCE" --control "$CONTROL" --sha "$SOURCE_SHA" --control-sha "$CONTROL_SHA" \
-            --root "$TRIAL_ROOT" --scanner "$TRIAL_ROOT/tools/snyk" --public-root "$PUBLIC_PYTHON_ROOT" \
+            --root "$TRIAL_ROOT" --scanner "$TRIAL_ROOT/tools/snyk" \
             >"$TRIAL_ROOT/raw/evaluate.stdout" 2>"$TRIAL_ROOT/raw/evaluate.stderr"
 
       - name: Seal private evidence and generate allowlisted summary
@@ -161,7 +159,7 @@ jobs:
           umask 077
           /usr/bin/python3.12 -I -B "$CONTROL/scripts/security/snyk_policy.py" seal \
             --source "$SOURCE" --control "$CONTROL" --sha "$SOURCE_SHA" --control-sha "$CONTROL_SHA" \
-            --root "$TRIAL_ROOT" --scanner "$TRIAL_ROOT/tools/snyk" --public-root "$PUBLIC_PYTHON_ROOT"
+            --root "$TRIAL_ROOT" --scanner "$TRIAL_ROOT/tools/snyk"
 
       - name: Upload only encrypted evidence and allowlisted aggregates
         id: upload
@@ -182,7 +180,7 @@ jobs:
           set -euo pipefail
           cat "$TRIAL_ROOT/public/summary.json" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Remove public resolver workspace and private plaintext
+      - name: Remove private plaintext
         id: cleanup
         if: always()
         shell: bash
@@ -190,8 +188,7 @@ jobs:
           set -euo pipefail
           /usr/bin/python3.12 -I -B "$CONTROL/scripts/security/snyk_policy.py" cleanup \
             --source "$SOURCE" --control "$CONTROL" --sha "$SOURCE_SHA" --control-sha "$CONTROL_SHA" \
-            --root "${TRIAL_ROOT:-$RUNNER_TEMP/snyk-policy-qualification}" --scanner "${TRIAL_ROOT:-$RUNNER_TEMP/snyk-policy-qualification}/tools/snyk" \
-            --public-root "${PUBLIC_PYTHON_ROOT:-/tmp/uninitialized-public-python}"
+            --root "${TRIAL_ROOT:-$RUNNER_TEMP/snyk-policy-qualification}" --scanner "${TRIAL_ROOT:-$RUNNER_TEMP/snyk-policy-qualification}/tools/snyk"
 
       - name: Final policy and evidence gate
         if: always()

@@ -17,13 +17,13 @@ import (
 )
 
 func TestPasswordCompletionIncludesDelayedSettingsRead(t *testing.T) {
-	for _, operation := range []string{"password", "protected password", "combined setup"} {
+	for _, operation := range []string{"password", "temporary password", "combined setup"} {
 		t.Run(operation, func(t *testing.T) {
 			var s *Server
 			var token, userID, method, path, body string
-			if operation == "protected password" {
+			if operation == "temporary password" {
 				s, _ = recoveryServer(t)
-				installApprovedTemporaryPassword(t, s, "SyntheticTemporary@1234")
+				installTemporaryPassword(t, s, "SyntheticTemporary@1234")
 				u, err := s.store.GetUserByID("recovery-target")
 				if err != nil {
 					t.Fatal(err)
@@ -92,7 +92,7 @@ func TestPasswordCompletionIncludesDelayedSettingsRead(t *testing.T) {
 			// store call. A SQL scalar gate deterministically blocks that real read.
 			if err := sqlite.RegisterScalarFunction(name, 2, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
 				targetRead := int32(2)
-				if operation == "protected password" {
+				if operation == "temporary password" {
 					targetRead = 1
 				}
 				if args[0] == "auth.password_history_count" && reads.Add(1) == targetRead {

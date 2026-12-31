@@ -244,10 +244,17 @@ func parseSSHSubjectKey(line string) (ssh.PublicKey, error) {
 	if _, isCert := pub.(*ssh.Certificate); isCert {
 		return nil, errors.New("a certificate is not a valid subject key")
 	}
-	if !supportedSSHKeyTypes[pub.Type()] {
-		return nil, fmt.Errorf("unsupported public key type %q", pub.Type())
+	if err := validateSSHSubjectKeyType(pub.Type()); err != nil {
+		return nil, err
 	}
 	return pub, nil
+}
+
+func validateSSHSubjectKeyType(keyType string) error {
+	if !supportedSSHKeyTypes[keyType] {
+		return fmt.Errorf("unsupported public key type %q", keyType)
+	}
+	return nil
 }
 
 // authorizedKeyLine renders pub as a single authorized_keys line without the

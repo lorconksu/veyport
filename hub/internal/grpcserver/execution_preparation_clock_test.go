@@ -1,10 +1,7 @@
 package grpcserver
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"io"
 	"math"
 	"testing"
 	"time"
@@ -22,7 +19,7 @@ func preparationClockSession(t *testing.T) (*ExecutionSessions, *ExecutionSessio
 	connections := connmgr.New()
 	connections.Register("node", control)
 	es := NewExecutionSessions(NewTerminalSessions(), connections)
-	es.SetCapabilities("node", control, &pb.ExecutionCapabilities{ProtocolVersion: 1, StandardExec: true, ProtectedScript: true, BootId: "boot"})
+	es.SetCapabilities("node", control, &pb.ExecutionCapabilities{ProtocolVersion: 1, StandardExec: true, BootId: "boot"})
 	s, err := es.Register("node", "exec", "actor", "", []byte("id"))
 	if err != nil {
 		t.Fatal(err)
@@ -174,14 +171,9 @@ func expirePreparationHubDeadline(s *ExecutionSession) {
 }
 
 func TestExecutionPreparationLocalExpiryRejectsAttachmentAndDispatch(t *testing.T) {
-	for _, phase := range []string{"issue-ticket", "attach", "standard-dispatch", "protected-dispatch"} {
+	for _, phase := range []string{"issue-ticket", "attach", "standard-dispatch"} {
 		t.Run(phase, func(t *testing.T) {
 			es, s, control, p := preparationClockSession(t)
-			if phase == "protected-dispatch" {
-				if err := s.Configure(true, nil, 0, DefaultExecutionLimits()); err != nil {
-					t.Fatal(err)
-				}
-			}
 			p.Binding.ExpiresUnixMilli = time.Now().Add(ExecutionAttachTimeout + 2*time.Second).UnixMilli()
 			if !es.DeliverPrepared(s.NodeID, control, p) {
 				t.Fatal("valid preparation rejected")
@@ -208,11 +200,7 @@ func TestExecutionPreparationLocalExpiryRejectsAttachmentAndDispatch(t *testing.
 				t.Fatal(err)
 			}
 			expirePreparationHubDeadline(s)
-			if phase == "standard-dispatch" {
-				err = s.Dispatch()
-			} else {
-				err = s.DispatchProtected([]byte("verified fixture"), p.Binding.ExpiresUnixMilli, "2", nil, func() error { return nil })
-			}
+			err = s.Dispatch()
 			if err == nil || s.dispatch || len(s.start) != 0 {
 				t.Fatal("local expiry consumed dispatch authority")
 			}
@@ -221,98 +209,53 @@ func TestExecutionPreparationLocalExpiryRejectsAttachmentAndDispatch(t *testing.
 }
 
 func TestExecutionPreparationLocalExpiryPreventsQueuedAndAuthorizedStart(t *testing.T) {
-	for _, mode := range []string{"standard", "protected"} {
-		for _, phase := range []string{"before-transfer", "after-authorization"} {
-			t.Run(mode+"/"+phase, func(t *testing.T) {
-				es, s, control, p := preparationClockSession(t)
-				script := []byte("synthetic protected input")
-				if mode == "protected" {
-					hash := sha256.Sum256(script)
-					if err := s.Configure(true, hash[:], uint64(len(script)), DefaultExecutionLimits()); err != nil {
-						t.Fatal(err)
-					}
-				}
-				p.Binding.ExpiresUnixMilli = time.Now().Add(ExecutionAttachTimeout + 2*time.Second).UnixMilli()
-				if !es.DeliverPrepared(s.NodeID, control, p) {
-					t.Fatal("valid preparation rejected")
-				}
-				attach, err := s.IssueAttach()
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := es.Attach(s.NodeID, attach); err != nil {
-					t.Fatal(err)
-				}
-				checked := false
-				check := func() error {
-					checked = true
-					if phase == "after-authorization" {
-						expirePreparationHubDeadline(s)
-					}
-					return nil
-				}
-				if mode == "standard" {
-					err = s.DispatchChecked(check)
-				} else {
-					err = s.DispatchProtected([]byte("verified fixture"), p.Binding.ExpiresUnixMilli, "2", bytes.NewReader(script), check)
-				}
-				if err != nil {
-					t.Fatal(err)
-				}
-				if phase == "before-transfer" {
+	for _, phase := range []string{"before-authorization", "after-authorization"} {
+		t.Run(phase, func(t *testing.T) {
+			es, s, control, p := preparationClockSession(t)
+			p.Binding.ExpiresUnixMilli = time.Now().Add(ExecutionAttachTimeout + 2*time.Second).UnixMilli()
+			if !es.DeliverPrepared(s.NodeID, control, p) {
+				t.Fatal("valid preparation rejected")
+			}
+			attach, err := s.IssueAttach()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := es.Attach(s.NodeID, attach); err != nil {
+				t.Fatal(err)
+			}
+			checked := false
+			check := func() error {
+				checked = true
+				if phase == "after-authorization" {
 					expirePreparationHubDeadline(s)
 				}
-				stream := &failingProtectedStream{executionTestStream: executionTestStream{sent: make(chan *pb.ExecutionHubMessage, 8)}}
-				stream.afterSend = func(msg *pb.ExecutionHubMessage) {
-					if msg.GetStart() != nil {
-						s.Cancel("bound a failing implementation")
-					}
+				return nil
+			}
+			err = s.DispatchChecked(check)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if phase == "before-authorization" {
+				expirePreparationHubDeadline(s)
+			}
+			stream := &faultingExecutionStream{executionTestStream: executionTestStream{sent: make(chan *pb.ExecutionHubMessage, 8)}}
+			stream.afterSend = func(msg *pb.ExecutionHubMessage) {
+				if msg.GetStart() != nil {
+					s.Cancel("bound a failing implementation")
 				}
-				if err := sendExecution(stream, s); status.Code(err) != codes.DeadlineExceeded {
-					t.Fatalf("expired local authority got %v", err)
+			}
+			if err := sendExecution(stream, s); status.Code(err) != codes.DeadlineExceeded {
+				t.Fatalf("expired local authority got %v", err)
+			}
+			if s.StartAttempted() || checked != (phase == "after-authorization") {
+				t.Fatal("expired preparation reached launch authority")
+			}
+			close(stream.sent)
+			for msg := range stream.sent {
+				if msg.GetStart() != nil || msg.GetInput() != nil {
+					t.Fatal("expired preparation transferred input or launched a command")
 				}
-				if s.StartAttempted() || checked != (phase == "after-authorization") {
-					t.Fatal("expired preparation reached launch authority")
-				}
-				close(stream.sent)
-				for msg := range stream.sent {
-					if msg.GetStart() != nil || msg.GetInput() != nil || phase == "before-transfer" && (msg.GetScriptChunk() != nil || msg.GetScriptEof() != nil) {
-						t.Fatal("expired preparation transferred input or launched a command")
-					}
-				}
-			})
-		}
-	}
-}
-
-type preparationExpiryReader struct {
-	reader io.Reader
-	expire func()
-}
-
-func (r *preparationExpiryReader) Read(buffer []byte) (int, error) {
-	n, err := r.reader.Read(buffer)
-	r.expire()
-	return n, err
-}
-
-func TestExecutionPreparationLocalExpiryDuringProtectedReadCannotTransferInput(t *testing.T) {
-	script := []byte("synthetic protected input")
-	s := protectedSession(t, script)
-	reader := &preparationExpiryReader{reader: bytes.NewReader(script), expire: func() { expirePreparationHubDeadline(s) }}
-	if err := s.DispatchProtected([]byte("verified fixture"), s.Binding().ExpiresUnixMilli, "2", reader, func() error { return nil }); err != nil {
-		t.Fatal(err)
-	}
-	stream := &failingProtectedStream{executionTestStream: executionTestStream{sent: make(chan *pb.ExecutionHubMessage, 8)}}
-	stream.afterSend = func(msg *pb.ExecutionHubMessage) {
-		if msg.GetStart() != nil {
-			s.Cancel("bound a failing implementation")
-		}
-	}
-	if err := sendExecution(stream, s); status.Code(err) != codes.DeadlineExceeded {
-		t.Fatalf("expiry while reading protected input got %v", err)
-	}
-	if s.StartAttempted() || len(stream.sent) != 1 || (<-stream.sent).GetAttached() == nil {
-		t.Fatal("read crossed local expiry and transferred protected input")
+			}
+		})
 	}
 }

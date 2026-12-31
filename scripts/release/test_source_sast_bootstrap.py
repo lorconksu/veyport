@@ -80,7 +80,7 @@ class ProviderShapeEnvelopeTests(unittest.TestCase):
                     with patch.object(sast, 'export_' + other, return_value=[kept]), \
                             patch.object(sast, 'ExportAPI', return_value=provider), \
                             patch.object(sast, 'Sonar', return_value=provider), \
-                            patch.object(sast, 'suppression_inventory', return_value={'configurations': [], 'annotations': []}), \
+                            patch.object(sast, 'suppression_inventory', return_value={'configurations': [], 'annotations': [], 'sources': []}), \
                             patch('sys.argv', argv), patch('sys.stderr', new_callable=io.StringIO) as stderr:
                         try:
                             if mode == 'collect':
@@ -152,7 +152,7 @@ class ProviderShapeEnvelopeTests(unittest.TestCase):
                     return original_write(path, raw)
                 with patch.object(sast, 'export_codeql', return_value=[]), patch.object(sast, 'export_sonar', return_value=[]), \
                         patch.object(sast, 'ExportAPI', return_value=object()), patch.object(sast, 'Sonar', return_value=object()), \
-                        patch.object(sast, 'suppression_inventory', return_value={'configurations': [], 'annotations': []}), \
+                        patch.object(sast, 'suppression_inventory', return_value={'configurations': [], 'annotations': [], 'sources': []}), \
                         patch.object(sast, 'save', side_effect=save), patch.object(Path, 'write_bytes', write), \
                         patch('sys.argv', argv), patch('sys.stderr', new_callable=io.StringIO) as stderr:
                     try:
@@ -185,7 +185,7 @@ class SourceEvidenceTests(unittest.TestCase):
                     artifact_manifest=manifest, sonar_branch='main', root=root)
                 with patch.object(sast, 'export_codeql', side_effect=ValueError('missing exact CodeQL') if failed == 'codeql' else None, return_value=[]), \
                      patch.object(sast, 'export_sonar', side_effect=ValueError('failed Sonar gate') if failed == 'sonar' else None, return_value=[]), \
-                     patch.object(sast, 'suppression_inventory', return_value={'configurations': [], 'annotations': []}), \
+                     patch.object(sast, 'suppression_inventory', return_value={'configurations': [], 'annotations': [], 'sources': []}), \
                      patch.object(sast, 'reviewed_inventory', side_effect=ValueError('review absent') if failed == 'review' else None, return_value={'id': 'CR-test'}) as historical_review:
                     result = sast.collect(args, api=object(), sonar=object())
                 historical_review.assert_not_called()
@@ -220,7 +220,7 @@ class SourceEvidenceTests(unittest.TestCase):
             with patch.dict('sys.modules', {'codeql_evidence': None}), \
                     patch.object(sast, 'export_codeql', side_effect=AssertionError('no fallback')) as cloud, \
                     patch.object(sast, 'export_sonar', return_value=[]), \
-                    patch.object(sast, 'suppression_inventory', return_value={'configurations': [], 'annotations': []}):
+                    patch.object(sast, 'suppression_inventory', return_value={'configurations': [], 'annotations': [], 'sources': []}):
                 self.assertFalse(sast.collect(args, api=object(), sonar=object()))
             cloud.assert_not_called()
             assessment = sast.strict_json(args.assessment.read_bytes())
@@ -248,7 +248,7 @@ class SourceEvidenceTests(unittest.TestCase):
                 with patch.dict('sys.modules', {'codeql_evidence': SimpleNamespace(consume=consume)}), \
                         patch.object(sast, 'export_codeql', side_effect=AssertionError('no fallback')), \
                         patch.object(sast, 'export_sonar', return_value=[]), \
-                        patch.object(sast, 'suppression_inventory', return_value={'configurations': [], 'annotations': []}):
+                        patch.object(sast, 'suppression_inventory', return_value={'configurations': [], 'annotations': [], 'sources': []}):
                     self.assertEqual(sast.collect(args, api=object(), sonar=object()), not broken)
                 self.assertEqual(calls, [(args.codeql_evidence, manifest, root, args.output, REV, '2.0.58', 'candidate-1')])
                 assessment = sast.strict_json(args.assessment.read_bytes())
@@ -258,7 +258,7 @@ class SourceEvidenceTests(unittest.TestCase):
                 self.assertTrue(all(not scope['coverage_complete'] for scope in assessment['scopes']))
 
     def test_inventory_failure_fails_assessment_without_changing_scanner_truth(self):
-        inventory = {'configurations': [], 'annotations': []}
+        inventory = {'configurations': [], 'annotations': [], 'sources': []}
         errors = [ValueError('private inventory detail'), OSError('private inventory detail'),
                   KeyError('private inventory detail'), TypeError('private inventory detail'), 'archive']
         for error in errors:
@@ -306,7 +306,7 @@ class SourceEvidenceTests(unittest.TestCase):
                         patch.object(sast, 'Sonar', return_value=object()), \
                         patch.object(sast, 'export_codeql', return_value=[]), \
                         patch.object(sast, 'export_sonar', return_value=[]), \
-                        patch.object(sast, 'suppression_inventory', return_value={'configurations': [], 'annotations': []},
+                        patch.object(sast, 'suppression_inventory', return_value={'configurations': [], 'annotations': [], 'sources': []},
                                      side_effect=ValueError('private inventory detail') if failed else None):
                     if failed:
                         with self.assertRaises(SystemExit) as stopped:
@@ -336,7 +336,7 @@ class SourceEvidenceTests(unittest.TestCase):
                     patch('sys.stderr', new_callable=io.StringIO) as stderr, \
                     patch.object(sast, 'Sonar', return_value=object()), \
                     patch.object(sast, 'export_sonar', return_value=[]), \
-                    patch.object(sast, 'suppression_inventory', return_value={'configurations': [], 'annotations': []}), \
+                    patch.object(sast, 'suppression_inventory', return_value={'configurations': [], 'annotations': [], 'sources': []}), \
                     self.assertRaises(SystemExit) as stopped:
                 sast.main()
             self.assertEqual(stopped.exception.code, 1)
@@ -963,6 +963,22 @@ class SourceEvidenceTests(unittest.TestCase):
                 with patch.object(sast, 'MAX_INVENTORY_FILES', 0), self.assertRaisesRegex(ValueError, 'source policy inventory is incomplete'):
                     sast.suppression_inventory(root)
 
+    def test_no_ruby_source_without_required_analysis(self):
+        root = Path(__file__).resolve().parents[2]
+        names = sast.subprocess.check_output(['git', 'ls-files', '-z'], cwd=root).decode().split('\0')
+        sast.require_supported_languages(names)
+        for name in ('a.rb', 'lib/template.erb', 'bin/spec.gemspec', 'lib/Rakefile',
+                     'Gemfile', 'tasks/demo.rake', 'app/config.ru', 'app/TEST.RBW'):
+            self.assertTrue(sast.inventory_kind(name)[0], name)
+            with self.assertRaisesRegex(ValueError, 'Ruby CodeQL'):
+                sast.require_supported_languages([name])
+
+    def test_codeql_history_keeps_archived_ruby(self):
+        self.assertEqual(sast.CODEQL_CATEGORIES, {
+            '/language:actions', '/language:go', '/language:javascript-typescript', '/language:python'})
+        row = {'category': '/language:ruby', 'ref': 'refs/heads/main', 'analysis_key': sast.CODEQL_DEFAULT_KEY}
+        self.assertEqual(sast._codeql_history_analyses([row]), [row])
+
     def test_codeql_missing_language_is_incomplete_not_clean(self):
         api = sast.ExportAPI('test-token')
         with patch.object(api, 'pages', return_value=[]), patch.object(sast, 'default_codeql_configuration', return_value={}):
@@ -1117,7 +1133,7 @@ class CodeQLCorrelationTests(unittest.TestCase):
                 args = SimpleNamespace(output=root / 'raw', assessment=root / 'assessment.json',
                     artifact_manifest=manifest, candidate_id='candidate-1', revision=REV, version='2.0.58',
                     sonar_branch='main', root=root)
-                with patch.object(sast, 'export_sonar', return_value=[]), patch.object(sast, 'suppression_inventory', return_value={'configurations': [], 'annotations': []}):
+                with patch.object(sast, 'export_sonar', return_value=[]), patch.object(sast, 'suppression_inventory', return_value={'configurations': [], 'annotations': [], 'sources': []}):
                     completed = sast.collect(args, api=API(wrong), sonar=object())
                 assessment = sast.strict_json(args.assessment.read_bytes())
                 scope = next(item for item in assessment['scopes'] if item['id'] == 'source:sast:codeql')

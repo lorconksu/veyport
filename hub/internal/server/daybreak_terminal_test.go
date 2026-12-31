@@ -10,9 +10,6 @@ import (
 	"time"
 
 	"github.com/wyiu/veyport/hub/internal/auth"
-	"github.com/wyiu/veyport/hub/internal/authorization"
-	"github.com/wyiu/veyport/hub/internal/grpcserver"
-	"github.com/wyiu/veyport/hub/internal/model"
 	"github.com/wyiu/veyport/hub/internal/store"
 	pb "github.com/wyiu/veyport/proto/veyport/v1"
 )
@@ -108,86 +105,5 @@ func TestDaybreakExternalResetClosesBrowserTerminal(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestDaybreakGovernedResetExplicitlyEndsShells(t *testing.T) {
-	for _, operation := range []string{"password-reset", "mfa-reset"} {
-		for _, replay := range []string{"apply", "reconcile"} {
-			t.Run(operation+"/"+replay, func(t *testing.T) {
-				s, target := recoveryServer(t, "recovery-officer")
-				s.terminalSessions = grpcserver.NewTerminalSessions()
-				ref := ""
-				if operation == "password-reset" {
-					ref = recoveryPasswordSecret(t, s, "SyntheticTemporary@1234")
-				}
-				change := prepareRecoveryPayload(t, s, model.SecurityChangePayload{Kind: "recovery", Recovery: &model.SecurityRecovery{UserID: target.ID, Operation: operation, SecretRef: ref}})
-				register := func(prefix string, user *model.User) {
-					t.Helper()
-					for _, kind := range []string{grpcserver.TerminalKindSSH, grpcserver.TerminalKindWeb, grpcserver.TerminalKindExec} {
-						generation := user.TokenGeneration
-						if kind == grpcserver.TerminalKindSSH {
-							generation = user.SSHCredentialGeneration
-						}
-						if _, ok := s.terminalSessions.Register("synthetic-node", prefix+kind, user.ID, "", grpcserver.WithKind(kind), grpcserver.WithCredentialGeneration(generation, kind == grpcserver.TerminalKindSSH)); !ok {
-							t.Fatal("fixture registration failed")
-						}
-					}
-				}
-				register("before-", target)
-				token, _, sid := sessionTokenPair(t, s, "recovery-officer")
-				proof, err := s.store.IssueStepup("recovery-officer", sid, authorization.ActionApply, change.Digest, s.now())
-				if err != nil {
-					t.Fatal(err)
-				}
-				response := securityCall(s, "POST", "/api/security/changes/"+change.ID+"/apply", token, mustMarshal(t, map[string]string{"step_up_proof": proof}))
-				if response.Code != 200 || len(s.terminalSessions.ListByUser(target.ID)) != 0 {
-					t.Fatalf("apply failed to close revoked shells: %d %s", response.Code, response.Body.String())
-				}
-				// Complete recovery using its real durable grants.
-				live, err := s.store.GetUserByID(target.ID)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if operation == "password-reset" {
-					_, err = s.store.CompleteApprovedPasswordRecoveryAudited(store.PasswordRecoverySnapshot{UserID: live.ID, PasswordHash: live.PasswordHash, SecurityRevision: live.SecurityRevision, TokenGeneration: live.TokenGeneration}, "permanent-hash", s.now(), 1, s.accountManagementAudit(httptest.NewRequest("POST", "/", nil), live.ID, live.ID, model.AuditUserPasswordChanged))
-				} else {
-					secret := "new-enrolled-factor"
-					if err = s.store.UpdateUserTOTP(live.ID, &secret, false, live.TokenGeneration); err == nil {
-						live, err = s.store.GetUserByID(target.ID)
-						if err == nil {
-							err = s.store.CompleteTOTPSetup(live, secret, "", s.now(), 1, model.AuditEntry{}, model.AuditEntry{UserID: &live.ID, Action: model.AuditUserTOTPEnabled})
-						}
-					}
-				}
-				if err != nil {
-					t.Fatal(err)
-				}
-				live, err = s.store.GetUserByID(target.ID)
-				if err != nil || !live.TOTPEnabled || live.MustChangePassword {
-					t.Fatal("recovery incomplete")
-				}
-				if _, err := AuthorizeTerminalExecution(s.store, live.ID, "synthetic-node"); err != nil {
-					t.Fatal(err)
-				}
-				if err := s.securityService().GuardInteractive(live.ID, "synthetic-node"); err != nil {
-					t.Fatal(err)
-				}
-				register("fresh-", live)
-				// Simulate cleanup missed during a crash, alongside newer authority.
-				register("missed-", target)
-				response = securityCall(s, "POST", "/api/security/changes/"+change.ID+"/"+replay, token, []byte(`{}`))
-				if response.Code != 200 {
-					t.Fatalf("replay %d %s", response.Code, response.Body.String())
-				}
-				for _, kind := range []string{grpcserver.TerminalKindSSH, grpcserver.TerminalKindWeb, grpcserver.TerminalKindExec} {
-					fresh, _ := s.terminalSessions.Get("synthetic-node", "fresh-"+kind)
-					stale, _ := s.terminalSessions.Get("synthetic-node", "missed-"+kind)
-					if fresh.Closed || !stale.Closed {
-						t.Fatalf("replay failed: kind=%s fresh_closed=%t stale_closed=%t fresh_generation=%d/%d stale_generation=%d/%d", kind, fresh.Closed, stale.Closed, live.TokenGeneration, live.SSHCredentialGeneration, target.TokenGeneration, target.SSHCredentialGeneration)
-					}
-				}
-			})
-		}
 	}
 }

@@ -274,13 +274,13 @@ func TestExecutionOutputBackpressureIsCancellableAndCopiesBytes(t *testing.T) {
 	}
 }
 
-type failingProtectedStream struct {
+type faultingExecutionStream struct {
 	executionTestStream
 	fail      func(*pb.ExecutionHubMessage) error
 	afterSend func(*pb.ExecutionHubMessage)
 }
 
-func (s *failingProtectedStream) Send(msg *pb.ExecutionHubMessage) error {
+func (s *faultingExecutionStream) Send(msg *pb.ExecutionHubMessage) error {
 	if s.fail != nil {
 		if err := s.fail(msg); err != nil {
 			return err
@@ -293,81 +293,6 @@ func (s *failingProtectedStream) Send(msg *pb.ExecutionHubMessage) error {
 		s.afterSend(msg)
 	}
 	return nil
-}
-
-type protectedReadFault struct {
-	data []byte
-	err  error
-}
-
-func (r *protectedReadFault) Read(p []byte) (int, error) {
-	n := copy(p, r.data)
-	r.data = nil
-	return n, r.err
-}
-
-func TestProtectedTransportFaultCannotSendStart(t *testing.T) {
-	for _, fault := range []string{"read-after-prefix", "chunk-send", "eof-send", "cancel-after-chunk", "context-after-chunk"} {
-		t.Run(fault, func(t *testing.T) {
-			script := []byte("verified script")
-			s := protectedSession(t, script)
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			stream := &failingProtectedStream{executionTestStream: executionTestStream{ctx: ctx, sent: make(chan *pb.ExecutionHubMessage, 8)}}
-			var reader io.Reader = bytes.NewReader(script)
-			wantErr := io.ErrClosedPipe
-			switch fault {
-			case "read-after-prefix":
-				reader = &protectedReadFault{data: script[:3], err: io.ErrUnexpectedEOF}
-				wantErr = io.ErrUnexpectedEOF
-			case "chunk-send":
-				stream.fail = func(msg *pb.ExecutionHubMessage) error {
-					if msg.GetScriptChunk() != nil {
-						return wantErr
-					}
-					return nil
-				}
-			case "eof-send":
-				stream.fail = func(msg *pb.ExecutionHubMessage) error {
-					if msg.GetScriptEof() != nil {
-						return wantErr
-					}
-					return nil
-				}
-			case "cancel-after-chunk":
-				stream.afterSend = func(msg *pb.ExecutionHubMessage) {
-					if msg.GetScriptChunk() != nil {
-						s.Cancel("revoked")
-					}
-				}
-				wantErr = nil
-			case "context-after-chunk":
-				stream.afterSend = func(msg *pb.ExecutionHubMessage) {
-					if msg.GetScriptChunk() != nil {
-						cancel()
-					}
-				}
-				wantErr = context.Canceled
-			}
-			checked := false
-			if err := s.DispatchProtected([]byte("verified receipt"), time.Now().Add(20*time.Second).UnixMilli(), "2", reader, func() error { checked = true; return nil }); err != nil {
-				t.Fatal(err)
-			}
-			err := sendExecution(stream, s)
-			if err == nil || (wantErr != nil && !errors.Is(err, wantErr)) {
-				t.Fatalf("transfer error: %v want=%v", err, wantErr)
-			}
-			if checked || s.StartAttempted() {
-				t.Fatal("failed transfer reached live launch authority")
-			}
-			close(stream.sent)
-			for msg := range stream.sent {
-				if msg.GetStart() != nil {
-					t.Fatal("failed transfer emitted Start")
-				}
-			}
-		})
-	}
 }
 
 func TestExecutionWaitPreparedFailureAndCloneContracts(t *testing.T) {
