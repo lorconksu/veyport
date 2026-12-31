@@ -1,4 +1,4 @@
-"""Exercise the one-time, main-only coverage signing qualification in CI."""
+"""Exercise the attempt-bound coverage signing job in CI."""
 import io
 import json
 import os
@@ -15,10 +15,11 @@ from test_ci_source_identity import WORKFLOW, source_jobs
 RUN = 123
 REVISION = 'a' * 40
 PREDECESSOR = 'b2e6056cf83defac3ad84c16413f055dd9434694'
-SCOPE = ("github.repository == 'lorconksu/veyport' && github.event_name == 'push' "
-         "&& github.ref == 'refs/heads/main' && github.run_attempt == '1' "
-         "&& github.workflow_ref == 'lorconksu/veyport/.github/workflows/ci.yml@refs/heads/main' "
-         f"&& github.event.before == '{PREDECESSOR}'")
+SCOPE = ("github.repository == 'lorconksu/veyport' && "
+         "github.workflow_ref == format('lorconksu/veyport/.github/workflows/ci.yml@{0}', github.ref) && "
+         "((github.event_name == 'push' && github.ref == 'refs/heads/main') || "
+         "(github.event_name == 'pull_request' && github.base_ref == 'main' && "
+         "github.event.pull_request.head.repo.full_name == github.repository))")
 
 
 def job_fixture():
@@ -30,7 +31,7 @@ def job_fixture():
            'GITHUB_REF': 'refs/heads/main', 'GITHUB_RUN_ID': str(RUN),
            'GITHUB_RUN_ATTEMPT': '1', 'GITHUB_SHA': REVISION, 'GITHUB_TOKEN': 'fixture',
            'GITHUB_WORKFLOW_REF': 'lorconksu/veyport/.github/workflows/ci.yml@refs/heads/main',
-           'PUSH_PREDECESSOR': PREDECESSOR}
+           'SOURCE_SHA': REVISION}
     expected = {}
     for group, name, artifact_id, character in (
             ('unit', 'coverage-v1', 42, 'b'), ('integration', 'coverage-integration-v1', 43, 'c')):
@@ -86,12 +87,13 @@ class SonarCoverageProducerTests(unittest.TestCase):
         config, marker, script = resolver.partition('\n        run: |\n')
         self.assertTrue(marker, 'isolated resolver is missing')
         self.assertEqual(config.splitlines(), [
-            'name: Resolve the two exact coverage ZIP identities from this main run',
+            'name: Resolve the two exact coverage ZIP identities from this CI attempt',
             '        id: coverage',
             '        working-directory: ${{ runner.temp }}',
             '        env:',
             '          GITHUB_TOKEN: ${{ github.token }}',
-            '          PUSH_PREDECESSOR: ${{ github.event.before }}',
+            '          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}',
+            '          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}',
             '          UNIT_ARTIFACT_ID: ${{ needs.test.outputs.qualification-coverage-id }}',
             '          UNIT_ARTIFACT_DIGEST: ${{ needs.test.outputs.qualification-coverage-digest }}',
             '          INTEGRATION_ARTIFACT_ID: ${{ needs.integration.outputs.qualification-coverage-id }}',
@@ -151,7 +153,7 @@ class SonarCoverageProducerTests(unittest.TestCase):
                 self.assertEqual(len(steps), 2)
                 upload = steps[1].split('\n      - ', 1)[0]
                 self.assertIn('        if: ' + SCOPE + '\n        id: qualification-coverage\n', upload)
-                self.assertIn('        continue-on-error: true\n', upload)
+                self.assertNotIn('continue-on-error', upload)
                 names = (legacy, prefix + '-${{ github.run_id }}-${{ github.run_attempt }}')
                 self.assertIn(f'          name: {names[1]}\n', upload)
                 profiles = []
@@ -161,7 +163,7 @@ class SonarCoverageProducerTests(unittest.TestCase):
                     self.assertIsNotNone(match, artifact)
                     profiles.append(match[1])
                 self.assertEqual(profiles[0], profiles[1])
-                self.assertIn('          name: ' + legacy + '\n', jobs['sonarcloud'])
+                self.assertIn('          name: ' + legacy + '\n', jobs['sonarcloud-legacy'])
 
     def run_resolver(self, metadata, env, output):
         job = source_jobs().get('sonar-coverage-attestation', '')
@@ -191,7 +193,7 @@ class SonarCoverageProducerTests(unittest.TestCase):
         for key, changes in (
                 ('actions/runs/123', {'run_attempt': 2}),
                 ('actions/runs/123', {'head_sha': 'b' * 40}),
-                ('git/commits/' + REVISION, {'parents': [{'sha': 'b' * 40}, {'sha': PREDECESSOR}]}),
+                ('actions/runs/123', {'event': 'pull_request'}),
                 ('actions/artifacts/43', {'expired': True}),
                 ('actions/artifacts/43', {'name': 'coverage-integration-v1-123-2'}),
                 ('actions/artifacts/43', {'digest': 'sha256:' + 'f' * 64}),
@@ -213,9 +215,9 @@ class SonarCoverageProducerTests(unittest.TestCase):
                 self.run_resolver(metadata, env, output)
             self.assertFalse(output.exists())
 
-    def test_resolver_withholds_pr_tag_retries_and_other_main_pushes_before_api(self):
+    def test_resolver_rejects_unbound_sources_before_api(self):
         for changes in ({'GITHUB_EVENT_NAME': 'pull_request'}, {'GITHUB_REF': 'refs/tags/v2.0.58'},
-                        {'GITHUB_RUN_ATTEMPT': '2'}, {'PUSH_PREDECESSOR': 'f' * 40},
+                        {'GITHUB_RUN_ATTEMPT': '0'}, {'SOURCE_SHA': 'f' * 40},
                         {'GITHUB_WORKFLOW_REF': 'lorconksu/veyport/.github/workflows/release.yml@refs/heads/main'},
                         {'GITHUB_REPOSITORY': 'somewhere/veyport'}):
             with self.subTest(changes=changes), tempfile.TemporaryDirectory() as directory:
@@ -224,3 +226,29 @@ class SonarCoverageProducerTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.run_resolver({}, {**env, **changes}, output)
                 self.assertFalse(output.exists())
+
+    def test_pull_request_rerun_is_bound_to_head_and_merge_parent(self):
+        metadata, env, _ = job_fixture()
+        merge = 'c' * 40
+        ref = 'refs/pull/150/merge'
+        env.update(GITHUB_EVENT_NAME='pull_request', GITHUB_HEAD_REF='topic', GITHUB_BASE_REF='main',
+                   HEAD_REPOSITORY=env['GITHUB_REPOSITORY'], GITHUB_REF=ref, GITHUB_SHA=merge,
+                   GITHUB_WORKFLOW_REF=env['GITHUB_WORKFLOW_REF'].split('@')[0] + '@' + ref,
+                   GITHUB_RUN_ATTEMPT='2')
+        metadata['actions/runs/123'].update(event='pull_request', head_branch='topic', run_attempt=2)
+        metadata['git/commits/' + merge] = dict(sha=merge, parents=[dict(sha=PREDECESSOR), dict(sha=REVISION)])
+        for key in ('actions/artifacts/42', 'actions/artifacts/43'):
+            metadata[key]['name'] = metadata[key]['name'][:-1] + '2'
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'output'
+            self.run_resolver(metadata, env, output)
+            self.assertIn('coverage-v1-123-2.zip', output.read_text())
+            output.unlink()
+            for change in (dict(HEAD_REPOSITORY='fork/repo'), dict(GITHUB_BASE_REF='other'),
+                           dict(GITHUB_HEAD_REF='other'), dict(GITHUB_RUN_ATTEMPT='1')):
+                with self.assertRaises(ValueError):
+                    self.run_resolver(metadata, {**env, **change}, output)
+            metadata['git/commits/' + merge]['parents'].reverse()
+            with self.assertRaises(ValueError):
+                self.run_resolver(metadata, env, output)
+            self.assertFalse(output.exists())
