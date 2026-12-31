@@ -321,7 +321,7 @@ class CoverageWorkflowContractTests(unittest.TestCase):
             match=re.search(r'^    timeout-minutes: ([0-9]+)$',block,re.M)
             self.assertIsNotNone(match,'unbounded required job');return int(match[1])
         self.assertIn('if-no-files-found: error',jobs['integration'])
-        expected={'unit':60,'server-tests':45,'test':10,'integration':20,'sonarcloud':20}
+        expected={'unit':60,'server-tests':45,'test':10,'integration':20,'sonarcloud-legacy':20,'sonarcloud':190}
         for job,value in expected.items():self.assertEqual(minutes(jobs[job]),value,job)
         self.assertEqual(minutes(bridge_jobs['intake']),130);self.assertEqual(minutes(bridge_jobs['scan']),30)
         intake_seconds=int(re.search(r'intake --output [^\n]+ --timeout ([0-9]+)',trusted)[1])
@@ -340,7 +340,7 @@ class CoverageWorkflowContractTests(unittest.TestCase):
             self.assertGreaterEqual(10800,minutes(bridge_jobs['intake'])*60+30*60+10*60+10*60)
             self.assertGreaterEqual(minutes(jobs['sonar-scan'])*60,10800+10*60)
         else:
-            self.assertIn('Hold legacy stable-tag Sonar scans',jobs['sonarcloud'])
+            self.assertIn('Hold legacy stable-tag Sonar scans',jobs['sonarcloud-legacy'])
 
     def test_actual_integration_step_requires_both_reports_without_rerunning_tests(self):
         text=(self.root/'.github/workflows/ci.yml').read_text();job=workflow_jobs(text)['integration']

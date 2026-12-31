@@ -4,13 +4,14 @@ name: Trusted Sonar Bridge
 # requested does not. Never wait for source completion: sonarcloud waits for us.
 on:
   workflow_run:
-    workflows: [CI, Release, Staging Build]
+    workflows: [CI]
     types: [in_progress]
 
 permissions:
   contents: read
   actions: read
   attestations: read
+  pull-requests: read
 
 concurrency:
   group: sonar-bridge-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
@@ -18,7 +19,12 @@ concurrency:
 
 jobs:
   intake:
-    if: vars.SONAR_CREDENTIAL_MODE == 'bridge'
+    if: >-
+      vars.SONAR_CREDENTIAL_MODE == 'bridge' &&
+      github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+      github.event.workflow_run.head_repository.full_name == 'lorconksu/veyport' &&
+      (github.event.workflow_run.event == 'pull_request' ||
+       (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main'))
     runs-on: ubuntu-latest
     timeout-minutes: 130
     outputs:

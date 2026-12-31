@@ -28,7 +28,7 @@ import zipfile
 REPOSITORY = 'lorconksu/veyport'
 WORKFLOW = '.github/workflows/sonar-bridge.yml'
 SOURCE_WORKFLOWS = {'.github/workflows/ci.yml', '.github/workflows/release.yml', '.github/workflows/staging.yml'}
-PROFILE = 'e707b1213f1b2c0b1fd0375b175a0f625338d6dd448a9b84a03d817ff9811b5e'
+PROFILE = '331c1f8687167567590f0de0c7c3d3fcb920aa4a25e4612ff33407b8782ff121'
 TRUSTED_FILES = (WORKFLOW, 'scripts/release/sonar-approved-workflows.json') + tuple(
     'scripts/release/' + name for name in ('sonar_bridge.py', 'sonar_control.py', 'sonar_job_evidence.py',
     'source_sast.py', 'sonar_context.py', 'risk_acceptance.py', 'scan_contract.py', 'metadata.py',
@@ -85,7 +85,7 @@ VERIFIER_BINARY_SHA256 = 'b768184570b12536be4ac1528893f6340d1c6a7b40b56ad45bca9c
 APPROVALS = 'scripts/release/sonar-approved-workflows.json'
 # Direct committed orchestration only; candidate test/config/runtime semantics
 # remain untrusted. This is not an executable dependency graph or execution proof.
-PRODUCER_CONTROLS = ('scripts/release/capture_step.py', 'scripts/release/server_test_shards.py',
+PRODUCER_CONTROLS = ('scripts/release/server_test_shards.py',
                      'hub/internal/integration/main_test.go')
 REPOSITORY_ID = '1188082218'
 UPLOAD_STEPS = {'unit': 'Upload complete coverage for Sonar', 'integration': 'Upload integration coverage'}
@@ -1087,6 +1087,24 @@ def write_record(path, value):
         stream.write(raw)
 
 
+def require_ci_gate(result, event, ref):
+    """Only a completed synchronous gate for this CI ref can satisfy branch protection."""
+    source = result['source']
+    require(source['path'] == '.github/workflows/ci.yml' and source['event'] == event)
+    branch = source['head_branch']
+    if event == 'pull_request':
+        match = re.fullmatch(r'refs/pull/([1-9][0-9]*)/merge', ref)
+        require(match and branch != 'main' and re.fullmatch(r'[A-Za-z0-9_./+@-]{1,240}', branch))
+        expected = f'-Dsonar.pullrequest.key={match[1]} -Dsonar.pullrequest.branch={branch} -Dsonar.pullrequest.base=main'
+    else:
+        require(event == 'push' and ref == 'refs/heads/main' and branch == 'main')
+        expected = '-Dsonar.branch.name=main'
+    require(result['scan_status'] == 'success' and re.fullmatch(r'[A-Za-z0-9_-]{1,128}', result['task_id'])
+            and result['context'] == {'args': expected, 'gate_args': expected,
+                                      'quality_gate_wait': 'true', 'profile_sha256': PROFILE},
+            'Required CI Sonar gate did not pass')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('command', choices=('mode', 'install-verifier', 'intake', 'prepare', 'descriptor', 'wait'))
@@ -1095,6 +1113,7 @@ def main():
     parser.add_argument('--workspace')
     parser.add_argument('--report-task')
     parser.add_argument('--revision')
+    parser.add_argument('--require-ci-gate', action='store_true')
     parser.add_argument('--timeout', type=int, default=2400)
     args = parser.parse_args()
     require(0 < args.timeout <= (7200 if args.command == 'intake' else 10800 if args.command == 'wait' else 3600))
@@ -1125,6 +1144,8 @@ def main():
         require(mode(os.environ.get('SONAR_CREDENTIAL_MODE', '')) == 'bridge')
         value = wait_result(api, int(os.environ['GITHUB_RUN_ID']), int(os.environ['GITHUB_RUN_ATTEMPT']), args.revision,
                             os.environ.get('SONAR_BRIDGE_TOOLING_REVISION', ''), args.timeout)
+        if args.require_ci_gate:
+            require_ci_gate(value, os.environ['GITHUB_EVENT_NAME'], os.environ['GITHUB_REF'])
         expected = os.environ.get('EXPECTED_BRIDGE_TASK', '')
         if expected:
             require(value['task_id'] == expected and value['context']['args'] == os.environ['EXPECTED_BRIDGE_ARGS']
