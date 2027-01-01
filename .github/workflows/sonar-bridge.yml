@@ -129,6 +129,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SONAR_BRIDGE_TOOLING_REVISION"
           python3 -I scripts/release/sonar_bridge.py intake --output "$RUNNER_TEMP/sonar-intake" --timeout 7200
       - name: Transfer validated scan inputs
+        if: steps.intake.outputs.source_key != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: sonar-intake-v1-${{ steps.intake.outputs.source_key }}
@@ -143,6 +144,7 @@ jobs:
       # An orphan claim holds closed; operators rerun the entire source CI as a
       # new attempt rather than automatically resubmitting an uncertain scan.
       - name: Claim this source attempt before credential issuance
+        if: steps.intake.outputs.source_key != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: sonar-claim-v1-${{ steps.intake.outputs.source_key }}
@@ -152,6 +154,7 @@ jobs:
 
   scan:
     needs: intake
+    if: needs.intake.outputs.source_key != ''
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Configure this environment for main only before bridge activation. The

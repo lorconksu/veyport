@@ -159,6 +159,40 @@ class IntakeDeadlineTests(unittest.TestCase):
                 patch.object(bridge.time, 'sleep', side_effect=pause):
             return bridge.intake(api, event, root / 'intake', **kwargs)
 
+    def test_queue_transition_is_only_retryable_while_waiting_for_coverage(self):
+        for change in (False, True):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
+                root, api, clock = Path(directory), FakeAPI(), [0]
+                api.run['status'] = 'queued'
+                with self.assertRaises(ValueError):
+                    bridge.run_source(api, 123, 2, SOURCE)
+                def resume(seconds):
+                    clock[0] += seconds
+                    api.run['status'] = 'in_progress'
+                    if change:
+                        api.run['run_attempt'] += 1
+                if change:
+                    with self.assertRaises(ValueError):
+                        self.intake(api, root, clock, resume)
+                    self.assertFalse((root / 'intake').exists())
+                else:
+                    plan = self.intake(api, root, clock, resume)
+                    self.assertEqual(plan['source']['head_sha'], SOURCE)
+                self.assertEqual(clock[0], 15)
+
+    def test_duplicate_trigger_cannot_request_a_second_scan_or_transfer_inputs(self):
+        workflow = Path(bridge.__file__).resolve().parents[2] / bridge.WORKFLOW
+        text = workflow.read_text()
+        for title in ('Transfer validated scan inputs', 'Claim this source attempt before credential issuance'):
+            step = text.split('      - name: ' + title, 1)[1].split('      - ', 1)[0]
+            self.assertIn("if: steps.intake.outputs.source_key != ''", step)
+        self.assertIn("needs.intake.outputs.source_key != ''", text.split('\n  scan:', 1)[1])
+        with tempfile.TemporaryDirectory() as directory:
+            root, api = Path(directory), FakeAPI()
+            with patch.object(bridge, 'claims', return_value=[{'producer': {}}]), self.assertRaises(bridge.ExistingClaim):
+                self.intake(api, root, [0], self.fail)
+            self.assertFalse((root / 'intake').exists())
+
     def test_supported_slow_source_path_finishes_once_and_ready_path_has_no_delay(self):
         for ready_at in (0, 6900):
             with self.subTest(ready_at=ready_at), tempfile.TemporaryDirectory() as directory:

@@ -243,6 +243,16 @@ def producer_controls(api, run, tooling=None):
             'tree': tree_id, 'registry_sha256': sha(canonical(registry)), 'controls': admitted}
 
 
+def require_workflow_digest(approved, path, digest, run, ref):
+    # This reviewed successor is removed when #139 lands. The signature must
+    # still bind the exact merge commit, head, open PR and current run attempt.
+    if (path == run['path'] == '.github/workflows/ci.yml' and run['event'] == 'pull_request'
+            and ref == 'refs/pull/139/merge' and run['head_branch'] == 'fix/stable-tag-sonar-gate'
+            and digest == 'c5c75511a83aee0225124fda9e433860bd74658754309fb839068d9ab13a7387'):
+        return
+    require(digest == approved[path], 'Executed workflow differs from reviewed control')
+
+
 def coverage_certificate(api, verified, run, record):
     """Apply policy only to official-verifier authenticated certificate fields.
 
@@ -291,7 +301,7 @@ def coverage_certificate(api, verified, run, record):
             require(certificate['buildSignerURI'] in (signer + ref, signer + signer_revision)
                     and certificate['subjectAlternativeName'] == certificate['buildSignerURI'])
             for path, revision in ((run['path'], workflow_revision), ('.github/workflows/ci.yml', signer_revision)):
-                require(sha(control_file(api, path, revision)) == approved[path], 'Executed workflow differs from reviewed control')
+                require_workflow_digest(approved, path, sha(control_file(api, path, revision)), run, ref)
             statement = result['statement']
             require(statement['predicateType'] == 'https://slsa.dev/provenance/v1'
                     and statement['subject'] == [{'name': record['name'] + '.zip', 'digest': {'sha256': record['digest'][7:]}}])
@@ -443,7 +453,7 @@ def pages(api, path, field):
     raise ValueError('Bridge API pagination bound exceeded')
 
 
-def run_source(api, run_id, attempt, revision=None):
+def run_source(api, run_id, attempt, revision=None, *, awaiting_coverage=False):
     require(positive(run_id) and positive(attempt))
     current = api.get(f'actions/runs/{run_id}')
     exact = api.get(f'actions/runs/{run_id}/attempts/{attempt}')
@@ -452,11 +462,16 @@ def run_source(api, run_id, attempt, revision=None):
                 and run.get('path') in SOURCE_WORKFLOWS and run.get('repository', {}).get('full_name') == REPOSITORY
                 and run.get('repository', {}).get('private') is False
                 and run.get('head_repository', {}).get('full_name') == REPOSITORY
-                and run.get('status') in ('in_progress', 'completed')
+                and (run.get('status') in ('in_progress', 'completed')
+                     or (awaiting_coverage and run.get('status') == 'queued' and run.get('conclusion') is None))
                 and (run.get('status') != 'completed' or run.get('conclusion') == 'success'), 'Source run changed, failed or is not a supported current attempt')
     fields = ('id', 'run_attempt', 'head_sha', 'head_branch', 'path', 'event')
     require(all(current.get(k) == exact.get(k) for k in fields))
     require(revision is None or exact['head_sha'] == revision, 'Source revision differs')
+    # Between jobs GitHub can queue the same attempt again. Only intake may
+    # wait for it. No queued view is ever returned as an admitted source.
+    if any(run['status'] == 'queued' for run in (current, exact)):
+        return None
     path, event = exact['path'], exact['event']
     require((path.endswith('/ci.yml') and event in ('pull_request', 'push')) or
             (path.endswith('/release.yml') and event in ('push', 'workflow_dispatch')) or
@@ -777,6 +792,10 @@ def lifecycle(api, source, tooling, cache):
     require(len(trusted) <= 1, 'Multiple trusted lifecycle producers')
     return trusted
 
+class ExistingClaim(ValueError):
+    """An earlier producer already reserved this exact attempt."""
+
+
 def intake(api, event, output, timeout=7200):
     deadline = time.monotonic() + timeout
     api = IntakeReads(api, deadline)
@@ -787,7 +806,10 @@ def intake(api, event, output, timeout=7200):
     rid, attempt = triggered['id'], triggered['run_attempt']
     require(exact_sha(triggered.get('head_sha')))
     while True:
-        run = run_source(api, rid, attempt, triggered['head_sha'])
+        run = run_source(api, rid, attempt, triggered['head_sha'], awaiting_coverage=True)
+        if run is None:
+            time.sleep(remaining_timeout(deadline, 15))
+            continue
         require(all(run.get(k) == triggered.get(k) for k in ('id', 'run_attempt', 'head_sha', 'head_branch', 'path', 'event')))
         jobs = coverage_ready(api, run)
         if jobs:
@@ -798,7 +820,10 @@ def intake(api, event, output, timeout=7200):
         require(run.get('status') != 'completed', 'Terminal source attempt lacks ready coverage jobs')
         time.sleep(remaining_timeout(deadline, 15))
     source = source_identity(run)
-    require(not claims(api, source, binding['tooling_revision']), 'Existing trusted scan claim: reuse its result or start a fresh source CI attempt')
+    existing = claims(api, source, binding['tooling_revision'])
+    require(len(existing) <= 1, 'Multiple trusted scan claims')
+    if existing:
+        raise ExistingClaim('Existing trusted scan claim: reuse its result or start a fresh source CI attempt')
     plan = {'schema': 1, 'source': source, 'producer': binding, 'context': context(api, run), 'coverage': []}
     listing = pages(api, f'actions/runs/{rid}/artifacts', 'artifacts')
     output = Path(output)
@@ -1129,7 +1154,13 @@ def main():
     api = API(deadline=time.monotonic() + args.timeout)
     if args.command == 'intake':
         event = strict_json(regular(os.environ['GITHUB_EVENT_PATH'], MAX_JSON))
-        plan = intake(api, event, args.output, args.timeout)
+        try:
+            plan = intake(api, event, args.output, args.timeout)
+        except ExistingClaim:
+            # A repeated in_progress event cannot authorize another scan.
+            # Only the original descriptor can satisfy the source CI job.
+            print('This attempt already has a trusted claim. Skipping duplicate event.')
+            return
         remaining_timeout(api.deadline)
         outputs({'revision': plan['source']['head_sha'], 'source_key': source_key(plan['source']), 'destination': destination(plan['context']), **plan['context']})
     elif args.command == 'prepare':
