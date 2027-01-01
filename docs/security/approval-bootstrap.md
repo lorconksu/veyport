@@ -63,6 +63,8 @@ Do not create release tags or dispatch it as part of this bootstrap. The hold
 does not block a separately initiated release or cancel any previously running
 release; verify there is no publication already in flight before merging.
 
+The protected Sonar gate has a separate [activation and scan procedure](sonar-gates.md).
+
 Keep the hold while obtaining authenticated owner decisions and completing the
 reviewed qualification for PR #115. Record the exact qualified revision, current
 approval validity, required CI/security results, and publication readiness in the
@@ -76,6 +78,11 @@ guard:
 ```yaml
 if: github.event_name == 'push' && github.ref == 'refs/heads/main'
 ```
+
+The dormant job currently inherits the CI workflow's read-only permissions.
+Restoring it also requires a separately reviewed place to grant `contents: write`
+for the tag and `actions: write` for the dispatch. Keep the reusable Release CI
+call read-only for those scopes.
 
 Remove the temporary hold comments, run release/approval helper tests and
 `actionlint`, and satisfy all normal required checks and reviews. Treat the

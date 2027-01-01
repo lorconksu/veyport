@@ -23,7 +23,7 @@ def require(ok):
 def main():
     require(sys.flags.isolated and sys.flags.no_site and len(sys.argv) >= 2 and sys.argv[1] in PROGRAMS)
     require(os.environ.get('GITHUB_REPOSITORY') == 'lorconksu/veyport'
-            and os.environ.get('SONAR_CREDENTIAL_MODE') == 'bridge')
+            and os.environ.get('SONAR_CREDENTIAL_MODE') in ('bridge', 'stable-release-bridge'))
     pin, revision = os.environ.get('SONAR_BRIDGE_TOOLING_REVISION', ''), os.environ.get('EXPECTED_SOURCE_SHA', '')
     require(re.fullmatch(r'[0-9a-f]{40}', pin) and re.fullmatch(r'[0-9a-f]{40}', revision))
     workspace = Path(os.environ['GITHUB_WORKSPACE']).resolve()

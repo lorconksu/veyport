@@ -19,18 +19,29 @@ class AutomaticSonar(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(hashlib.sha256((root / path).read_bytes()).hexdigest(), digest)
 
+    def test_ci_and_release_approve_identical_shared_coverage_controls(self):
+        root = WORKFLOW.parents[2]
+        direct = json.loads((root / bridge.LEGACY_APPROVALS).read_bytes())
+        release = json.loads((root / bridge.APPROVALS).read_bytes())
+        self.assertEqual(direct['producer_sha256'], release['producer_sha256'])
+        self.assertEqual(set(direct['workflow_sha256']), bridge.SOURCE_WORKFLOWS)
+        self.assertEqual(set(release['workflow_sha256']), bridge.APPROVED_WORKFLOW_FILES)
+        for path, digest in direct['workflow_sha256'].items():
+            self.assertEqual(digest, release['workflow_sha256'][path], path)
+
     def test_required_check_is_unprivileged_and_always_decides(self):
         job = source_jobs()['sonarcloud']
         self.assertNotIn('environment:', job)
         self.assertNotIn('secrets.', job)
-        self.assertNotIn('candidate-source', job)
+        self.assertIn("if: steps.path.outputs.stable == 'true'", job.split('path: candidate-source')[0])
+        self.assertIn("vars.SONAR_CREDENTIAL_MODE == 'bridge' && !inputs.stable_sonar_required", job)
         self.assertIn('if: ${{ !cancelled() }}', job)
         self.assertIn('needs.sonar-coverage-attestation.result', job)
         self.assertIn('needs.sonarcloud-legacy.result', job)
         self.assertIn('--require-ci-gate', job)
         self.assertIn('ref: ${{ vars.SONAR_BRIDGE_TOOLING_REVISION }}', job)
         workflow = WORKFLOW.with_name('sonar-bridge.yml').read_text()
-        self.assertIn('workflows: [CI]', workflow)
+        self.assertIn('workflows: [CI, Release]', workflow)
         self.assertIn('pull-requests: read', workflow)
         self.assertEqual(workflow.count('secrets.SONAR_TOKEN'), 1)
         self.assertNotIn('secrets.', workflow.split('\n  scan:')[0])
@@ -73,4 +84,4 @@ class AutomaticSonar(unittest.TestCase):
         jobs = source_jobs()
         self.assertEqual([key for key, job in jobs.items() if 'secrets.SONAR_TOKEN' in job],
                          ['sonarcloud-legacy'])
-        self.assertIn("if: vars.SONAR_CREDENTIAL_MODE == ''", jobs['sonarcloud-legacy'])
+        self.assertIn("if: vars.SONAR_CREDENTIAL_MODE == '' && !inputs.stable_sonar_required", jobs['sonarcloud-legacy'])

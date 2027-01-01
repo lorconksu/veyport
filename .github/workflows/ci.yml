@@ -11,6 +11,14 @@ on:
         description: Require an exact open PR context for a prototype scan
         type: boolean
         default: false
+      stable_sonar_required:
+        description: Require the credential-free Sonar gate for an exact stable Release tag
+        type: boolean
+        default: false
+    outputs:
+      stable_sonar_binding:
+        description: The verified stable Sonar run ID, attempt and source revision
+        value: ${{ jobs.sonarcloud.outputs.stable_sonar_binding }}
     secrets:
       DOCKERHUB_USERNAME:
         required: false
@@ -242,7 +250,7 @@ jobs:
             coverage-proto.out
             web/coverage/lcov.info
       - name: Upload complete coverage for Sonar
-        if: github.repository == 'lorconksu/veyport' && github.workflow_ref == format('lorconksu/veyport/.github/workflows/ci.yml@{0}', github.ref) && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository))
+        if: (github.repository == 'lorconksu/veyport' && github.workflow_ref == format('lorconksu/veyport/.github/workflows/ci.yml@{0}', github.ref) && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository))) || (inputs.stable_sonar_required && vars.SONAR_CREDENTIAL_MODE == 'bridge' && github.repository == 'lorconksu/veyport' && github.ref_type == 'tag' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && startsWith(github.ref, 'refs/tags/v') && github.workflow_ref == format('lorconksu/veyport/.github/workflows/release.yml@{0}', github.ref))
         id: qualification-coverage
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -313,7 +321,7 @@ jobs:
             coverage-agent-integration.out
           if-no-files-found: error
       - name: Upload integration coverage
-        if: github.repository == 'lorconksu/veyport' && github.workflow_ref == format('lorconksu/veyport/.github/workflows/ci.yml@{0}', github.ref) && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository))
+        if: (github.repository == 'lorconksu/veyport' && github.workflow_ref == format('lorconksu/veyport/.github/workflows/ci.yml@{0}', github.ref) && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository))) || (inputs.stable_sonar_required && vars.SONAR_CREDENTIAL_MODE == 'bridge' && github.repository == 'lorconksu/veyport' && github.ref_type == 'tag' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && startsWith(github.ref, 'refs/tags/v') && github.workflow_ref == format('lorconksu/veyport/.github/workflows/release.yml@{0}', github.ref))
         id: qualification-coverage
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -326,7 +334,7 @@ jobs:
 
   # This fresh runner receives only artifact identities and runs no checkout code.
   sonar-coverage-attestation:
-    if: github.repository == 'lorconksu/veyport' && github.workflow_ref == format('lorconksu/veyport/.github/workflows/ci.yml@{0}', github.ref) && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository))
+    if: (github.repository == 'lorconksu/veyport' && github.workflow_ref == format('lorconksu/veyport/.github/workflows/ci.yml@{0}', github.ref) && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository))) || (inputs.stable_sonar_required && vars.SONAR_CREDENTIAL_MODE == 'bridge' && github.repository == 'lorconksu/veyport' && github.ref_type == 'tag' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && startsWith(github.ref, 'refs/tags/v') && github.workflow_ref == format('lorconksu/veyport/.github/workflows/release.yml@{0}', github.ref))
     needs: [test, integration]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -341,6 +349,8 @@ jobs:
         working-directory: ${{ runner.temp }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          SONAR_CREDENTIAL_MODE: ${{ vars.SONAR_CREDENTIAL_MODE }}
+          STABLE_SONAR_REQUIRED: ${{ inputs.stable_sonar_required }}
           SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
           UNIT_ARTIFACT_ID: ${{ needs.test.outputs.qualification-coverage-id }}
@@ -349,11 +359,13 @@ jobs:
           INTEGRATION_ARTIFACT_DIGEST: ${{ needs.integration.outputs.qualification-coverage-digest }}
         run: |
           python3 -I -S - <<'PY'
-          import json, os, re, urllib.request
+          import json, os, re, urllib.parse, urllib.request
           from pathlib import Path
 
           repository = 'lorconksu/veyport'
-          workflow = '.github/workflows/ci.yml'
+          stable = os.environ.get('STABLE_SONAR_REQUIRED') == 'true'
+          workflow = '.github/workflows/release.yml' if stable else '.github/workflows/ci.yml'
+          ci_prefix = f'{repository}/.github/workflows/ci.yml@'
           ref = os.environ['GITHUB_REF']
           event = os.environ['GITHUB_EVENT_NAME']
           run = os.environ['GITHUB_RUN_ID']
@@ -365,7 +377,12 @@ jobs:
                   or not all(re.fullmatch(r'[1-9][0-9]{0,19}', v) for v in (run, attempt))
                   or not all(re.fullmatch(r'[0-9a-f]{40}', v) for v in (revision, executed))):
               raise ValueError('direct CI source attempt required')
-          if event == 'pull_request':
+          if stable:
+              if (event not in ('push', 'workflow_dispatch') or os.environ['GITHUB_REF_TYPE'] != 'tag'
+                      or len(ref) > 250 or not re.fullmatch(r'refs/tags/v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)', ref)
+                      or os.environ['SONAR_CREDENTIAL_MODE'] != 'bridge' or executed != revision):
+                  raise ValueError('exact stable release coverage attempt required')
+          elif event == 'pull_request':
               branch = os.environ.get('GITHUB_HEAD_REF')
               if (not re.fullmatch(r'refs/pull/[1-9][0-9]*/merge', ref) or not branch or branch == 'main'
                       or os.environ.get('GITHUB_BASE_REF') != 'main' or os.environ.get('HEAD_REPOSITORY') != repository):
@@ -384,12 +401,41 @@ jobs:
                   headers={'Authorization': 'Bearer ' + os.environ['GITHUB_TOKEN'],
                            'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2026-03-10'})
               with urllib.request.build_opener(NoRedirect()).open(request, timeout=20) as response:
-                  raw = response.read((1 << 20) + 1)
-              if len(raw) > 1 << 20:
+                  raw = response.read((16 << 20) + 1)
+              if len(raw) > 16 << 20:
                   raise ValueError('coverage metadata exceeds bound')
               return json.loads(raw)
 
+          def require_release_run():
+              expected = {'id': int(run), 'run_attempt': int(attempt), 'head_sha': revision,
+                          'head_branch': ref.removeprefix('refs/tags/'), 'event': event,
+                          'path': workflow, 'status': 'in_progress'}
+              for endpoint in (f'actions/runs/{run}', f'actions/runs/{run}/attempts/{attempt}'):
+                  current = get(endpoint)
+                  if (any(current.get(key) != value for key, value in expected.items())
+                          or current.get('repository', {}).get('private') is not False
+                          or any(current.get(group, {}).get('id') != 1188082218
+                                 or current[group].get('full_name') != repository
+                                 for group in ('repository', 'head_repository'))):
+                      raise ValueError('source attempt changed')
+                  links = [link for link in current.get('referenced_workflows', [])
+                           if link.get('path', '').startswith(ci_prefix)]
+                  if (len(links) != 1 or links[0].get('path') != ci_prefix + revision
+                          or links[0].get('sha') != revision or links[0].get('ref') != ref):
+                      raise ValueError('stable reusable CI caller binding differs')
+
+          def require_current_tag():
+              tag = get('commits/' + urllib.parse.quote(ref, safe=''))
+              comparison = get(f'compare/{revision}...main')
+              if (tag.get('sha') != revision or comparison.get('status') not in ('ahead', 'identical')
+                      or comparison.get('merge_base_commit', {}).get('sha') != revision):
+                  raise ValueError('stable release tag is not at the exact main revision')
+
           def require_current_run():
+              if stable:
+                  require_release_run()
+                  require_current_tag()
+                  return
               current = get('actions/runs/' + run)
               expected = {'id': int(run), 'run_attempt': int(attempt), 'head_sha': revision,
                           'head_branch': branch, 'event': event, 'path': workflow}
@@ -454,6 +500,7 @@ jobs:
       # Authenticated pulls avoid Docker Hub throttling; skipped gracefully
       # when secrets are unavailable (Dependabot/fork runs).
       - name: Log in to Docker Hub
+        if: ${{ !inputs.stable_sonar_required }}
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4
         continue-on-error: true
         with:
@@ -491,6 +538,7 @@ jobs:
       # Authenticated pulls avoid Docker Hub throttling; skipped gracefully
       # when secrets are unavailable (Dependabot/fork runs).
       - name: Log in to Docker Hub
+        if: ${{ !inputs.stable_sonar_required }}
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4
         continue-on-error: true
         with:
@@ -512,7 +560,7 @@ jobs:
           path: tests/e2e/test-results/
 
   sonarcloud-legacy:
-    if: vars.SONAR_CREDENTIAL_MODE == ''
+    if: vars.SONAR_CREDENTIAL_MODE == '' && !inputs.stable_sonar_required && !startsWith(github.ref, 'refs/tags/v')
     needs: [test, integration]
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -694,14 +742,21 @@ jobs:
 
   # Keep the required check present even when a dependency fails or is skipped.
   sonarcloud:
+    # Keep the required check and the protected consumer's runtime job ID.
+    needs: [test, integration, sonarcloud-legacy, sonar-coverage-attestation]
     if: ${{ !cancelled() }}
-    needs: [test, integration, sonar-coverage-attestation, sonarcloud-legacy]
     runs-on: ubuntu-latest
-    timeout-minutes: 190
+    timeout-minutes: 205
     permissions:
       contents: read
       actions: read
       pull-requests: read
+    outputs:
+      stable_sonar_binding: ${{ steps.verified.outputs.stable_sonar_binding }}
+    env:
+      EXPECTED_SOURCE_SHA: ${{ github.sha }}
+      SONAR_CREDENTIAL_MODE: ${{ inputs.stable_sonar_required && vars.SONAR_CREDENTIAL_MODE == 'bridge' && 'stable-release-bridge' || vars.SONAR_CREDENTIAL_MODE }}
+      SONAR_BRIDGE_TOOLING_REVISION: ${{ vars.SONAR_BRIDGE_TOOLING_REVISION }}
     steps:
       - name: Require successful coverage and exactly one scan path
         env:
@@ -719,12 +774,12 @@ jobs:
             *) exit 1 ;;
           esac
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        if: vars.SONAR_CREDENTIAL_MODE == 'bridge'
+        if: vars.SONAR_CREDENTIAL_MODE == 'bridge' && !inputs.stable_sonar_required
         with:
           ref: ${{ vars.SONAR_BRIDGE_TOOLING_REVISION }}
           persist-credentials: false
       - name: Independently admit main tooling before checkout code executes
-        if: vars.SONAR_CREDENTIAL_MODE == 'bridge'
+        if: vars.SONAR_CREDENTIAL_MODE == 'bridge' && !inputs.stable_sonar_required
         id: admit-control
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -753,7 +808,7 @@ jobs:
               raise ValueError('Sonar tooling is outside main ancestry')
           PY
       - name: Require the verified quality gate for this attempt
-        if: vars.SONAR_CREDENTIAL_MODE == 'bridge'
+        if: vars.SONAR_CREDENTIAL_MODE == 'bridge' && !inputs.stable_sonar_required
         env:
           GITHUB_TOKEN: ${{ github.token }}
           SONAR_CREDENTIAL_MODE: ${{ vars.SONAR_CREDENTIAL_MODE }}
@@ -761,6 +816,177 @@ jobs:
           SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           python3 -I -S scripts/release/sonar_bridge.py wait --require-ci-gate --revision "$SOURCE_SHA" --timeout 10800 --output "$RUNNER_TEMP/sonar-result.json"
+
+      - name: Require the selected Sonar path
+        id: path
+        env:
+          STABLE_SONAR_REQUIRED: ${{ inputs.stable_sonar_required }}
+          LEGACY_RESULT: ${{ needs.sonarcloud-legacy.result }}
+          SIGNING_RESULT: ${{ needs.sonar-coverage-attestation.result }}
+          AGE_RECIPIENT: ${{ vars.SSDF_AGE_RECIPIENT }}
+        run: |
+          set -euo pipefail
+          if [[ "${STABLE_SONAR_REQUIRED:-false}" == false && "${GITHUB_REF,,}" != refs/tags/v* ]]; then
+            if [[ "$SONAR_CREDENTIAL_MODE" == bridge ]]; then
+              test "$LEGACY_RESULT" = skipped
+              test "$SIGNING_RESULT" = success
+            else
+              test "$LEGACY_RESULT" = success
+            fi
+            exit
+          fi
+          if [[ "$STABLE_SONAR_REQUIRED" != true || "$LEGACY_RESULT" != skipped || "$SIGNING_RESULT" != success ||
+                "$GITHUB_REPOSITORY" != lorconksu/veyport ||
+                "$GITHUB_WORKFLOW_REF" != "lorconksu/veyport/.github/workflows/release.yml@$GITHUB_REF" ||
+                ! "$GITHUB_REF" =~ ^refs/tags/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ||
+                ( "$GITHUB_EVENT_NAME" != push && "$GITHUB_EVENT_NAME" != workflow_dispatch ) ||
+                "$SONAR_CREDENTIAL_MODE" != stable-release-bridge ||
+                ! "$SONAR_BRIDGE_TOOLING_REVISION" =~ ^[0-9a-f]{40}$ ||
+                ! "$AGE_RECIPIENT" =~ ^age1[0-9a-z]{58}$ ]]; then
+            echo 'Stable Sonar requires an exact Release tag, signed coverage and reviewed bridge configuration.' >&2
+            exit 1
+          fi
+          echo 'stable=true' >> "$GITHUB_OUTPUT"
+
+      - name: Checkout exact stable source as data
+        if: steps.path.outputs.stable == 'true'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: candidate-source
+          persist-credentials: false
+      - name: Checkout immutable main Sonar tooling
+        if: steps.path.outputs.stable == 'true'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ vars.SONAR_BRIDGE_TOOLING_REVISION }}
+          path: trusted-control
+          persist-credentials: false
+      - name: Independently admit immutable main Sonar tooling
+        id: trusted-main
+        if: steps.path.outputs.stable == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          for file in candidate-source trusted-control trusted-control/scripts trusted-control/scripts/release trusted-control/scripts/release/sonar_control.py; do
+            test ! -L "$file"
+          done
+          test -f trusted-control/scripts/release/sonar_control.py
+          test "$(git -C candidate-source rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
+          test "$(git -C trusted-control rev-parse HEAD)" = "$SONAR_BRIDGE_TOOLING_REVISION"
+          python3 -I -S - <<'PY'
+          import json, os, re, urllib.request
+          pin = os.environ['SONAR_BRIDGE_TOOLING_REVISION']
+          if os.environ['GITHUB_REPOSITORY'] != 'lorconksu/veyport' or not re.fullmatch(r'[0-9a-f]{40}', pin):
+              raise SystemExit('Reviewed main tooling pin required')
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  return None
+          request = urllib.request.Request('https://api.github.com/repos/lorconksu/veyport/compare/' + pin + '...main',
+              headers={'Authorization': 'Bearer ' + os.environ['GITHUB_TOKEN'],
+                       'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2026-03-10'})
+          with urllib.request.build_opener(NoRedirect()).open(request, timeout=20) as response:
+              raw = response.read((16 << 20) + 1)
+          if len(raw) > 16 << 20:
+              raise SystemExit('Main ancestry response exceeds bound')
+          value = json.loads(raw)
+          if value.get('status') not in ('ahead', 'identical') or value.get('merge_base_commit', {}).get('sha') != pin:
+              raise SystemExit('Sonar tooling is outside main ancestry')
+          PY
+      # Release's in_progress event starts the separate default-main bridge.
+      - name: Wait for the verified protected scanner and signed coverage
+        id: bridge
+        if: steps.path.outputs.stable == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I -S "$GITHUB_WORKSPACE/trusted-control/scripts/release/sonar_control.py" wait --revision "$EXPECTED_SOURCE_SHA" --output "$RUNNER_TEMP/sonar-evidence/bridge.json" --timeout 10800
+      - name: Reconstruct exact stable scanner identity
+        if: steps.path.outputs.stable == 'true'
+        env:
+          BRIDGE_TASK: ${{ steps.bridge.outputs.task_id }}
+          BRIDGE_STATUS: ${{ steps.bridge.outputs.scan_status }}
+          BRIDGE_ARGS: ${{ steps.bridge.outputs.args }}
+          BRIDGE_GATE: ${{ steps.bridge.outputs.gate_args }}
+          BRIDGE_GATE_WAIT: ${{ steps.bridge.outputs.quality_gate_wait }}
+          BRIDGE_PROFILE: ${{ steps.bridge.outputs.profile_sha256 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$BRIDGE_STATUS" = success
+          [[ "$EXPECTED_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$BRIDGE_TASK" =~ ^[A-Za-z0-9_-]{1,128}$ ]]
+          test "$BRIDGE_ARGS" = "-Dsonar.branch.name=release-ssdf-candidate-$EXPECTED_SOURCE_SHA"
+          test "$BRIDGE_GATE" = '-Dsonar.branch.name=main'
+          test "$BRIDGE_GATE_WAIT" = false
+          test "$BRIDGE_PROFILE" = 331c1f8687167567590f0de0c7c3d3fcb920aa4a25e4612ff33407b8782ff121
+          mkdir "$RUNNER_TEMP/sonar-capture"
+          printf 'serverUrl=https://sonarcloud.io\nprojectKey=lorconksu_veyport\nceTaskId=%s\n' "$BRIDGE_TASK" > "$RUNNER_TEMP/sonar-capture/report-task.txt"
+      - name: Verify the exact scanner result and independent main quality gate
+        id: capture
+        if: steps.path.outputs.stable == 'true'
+        env:
+          BRIDGE_ARGS: ${{ steps.bridge.outputs.args }}
+          BRIDGE_GATE: ${{ steps.bridge.outputs.gate_args }}
+        run: python3 -I -S "$GITHUB_WORKSPACE/trusted-control/scripts/release/sonar_control.py" capture --public-project-results --report-task "$RUNNER_TEMP/sonar-capture/report-task.txt" --context="$BRIDGE_ARGS" --gate-context="$BRIDGE_GATE" --timeout 600 --revision "$EXPECTED_SOURCE_SHA" --output "$RUNNER_TEMP/sonar-evidence/provider"
+      - name: Revalidate the exact producer and task before accepting the gate
+        id: reverified
+        if: steps.path.outputs.stable == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EXPECTED_BRIDGE_TASK: ${{ steps.bridge.outputs.task_id }}
+          EXPECTED_BRIDGE_ARGS: ${{ steps.bridge.outputs.args }}
+          EXPECTED_BRIDGE_GATE: ${{ steps.bridge.outputs.gate_args }}
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/sonar-reverified.json"
+          python3 -I -S "$GITHUB_WORKSPACE/trusted-control/scripts/release/sonar_control.py" wait --revision "$EXPECTED_SOURCE_SHA" --output "$output" --timeout 120
+          cmp --silent "$RUNNER_TEMP/sonar-evidence/bridge.json" "$output"
+      - name: Encrypt private stable Sonar evidence
+        id: encrypted-evidence
+        if: always() && !cancelled() && steps.trusted-main.outcome == 'success' && steps.bridge.outcome == 'success'
+        env:
+          AGE_RECIPIENT: ${{ vars.SSDF_AGE_RECIPIENT }}
+          CAPTURE_STATUS: ${{ job.status }}
+          BRIDGE_PROFILE: ${{ steps.bridge.outputs.profile_sha256 }}
+        run: |
+          set -euo pipefail
+          profile="$GITHUB_WORKSPACE/trusted-control/scripts/release/sonar-stable-release.properties"
+          test "$BRIDGE_PROFILE" = 331c1f8687167567590f0de0c7c3d3fcb920aa4a25e4612ff33407b8782ff121
+          test -f "$profile"
+          test ! -L "$profile"
+          sha256sum --check --status <<< "$BRIDGE_PROFILE  $profile"
+          install -m 0600 "$profile" "$RUNNER_TEMP/sonar-evidence/scan-profile.properties"
+          if ! test -x /usr/bin/age; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq age
+          fi
+          python3 -I -S "$GITHUB_WORKSPACE/trusted-control/scripts/release/sonar_control.py" encrypt --root "$RUNNER_TEMP/sonar-evidence" --source-root "$GITHUB_WORKSPACE/candidate-source" --output "$RUNNER_TEMP/ssdf-job-sonar" --recipient "$AGE_RECIPIENT" --job sonar --status "$CAPTURE_STATUS" --revision "$EXPECTED_SOURCE_SHA" --workflow "$GITHUB_WORKFLOW_REF" --runner-results "$RUNNER_TEMP/ssdf-results" --path '**/*'
+      - name: Transfer only encrypted job evidence
+        id: transfer-evidence
+        if: always() && !cancelled() && steps.encrypted-evidence.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ssdf-job-v1-${{ github.run_id }}-${{ github.run_attempt }}-sonar
+          path: ${{ runner.temp }}/ssdf-job-sonar/chunk-*.age
+          if-no-files-found: error
+          retention-days: 7
+      - name: Record verified stable Sonar quality gate
+        id: verified
+        if: steps.path.outputs.stable == 'true'
+        env:
+          PROVIDER_RESULT: ${{ steps.capture.outcome }}
+          READBACK_RESULT: ${{ steps.reverified.outcome }}
+          TRANSFER_RESULT: ${{ steps.transfer-evidence.outcome }}
+        run: |
+          set -euo pipefail
+          test "$PROVIDER_RESULT" = success
+          test "$READBACK_RESULT" = success
+          test "$TRANSFER_RESULT" = success
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ && "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]{0,19}$ ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          printf 'stable_sonar_binding=%s-%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
   secret-scan:
     runs-on: ubuntu-latest

@@ -4,7 +4,7 @@ name: Trusted Sonar Bridge
 # requested does not. Never wait for source completion: sonarcloud waits for us.
 on:
   workflow_run:
-    workflows: [CI]
+    workflows: [CI, Release]
     types: [in_progress]
 
 permissions:
@@ -21,19 +21,25 @@ jobs:
   intake:
     if: >-
       vars.SONAR_CREDENTIAL_MODE == 'bridge' &&
-      github.event.workflow_run.path == '.github/workflows/ci.yml' &&
       github.event.workflow_run.head_repository.full_name == 'lorconksu/veyport' &&
-      (github.event.workflow_run.event == 'pull_request' ||
-       (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main'))
+      ((github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+        (github.event.workflow_run.event == 'pull_request' ||
+         (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main'))) ||
+       (github.event.workflow_run.path == '.github/workflows/release.yml' &&
+        (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch') &&
+        startsWith(github.event.workflow_run.head_branch, 'v')))
     runs-on: ubuntu-latest
     timeout-minutes: 130
     outputs:
       revision: ${{ steps.intake.outputs.revision }}
       source_key: ${{ steps.intake.outputs.source_key }}
       destination: ${{ steps.intake.outputs.destination }}
+      credential_mode: ${{ steps.intake.outputs.credential_mode }}
     steps:
       - name: Record exact platform source attempt before intake
         id: lifecycle
+        env:
+          SONAR_CREDENTIAL_MODE: ${{ github.event.workflow_run.path == '.github/workflows/release.yml' && 'stable-release-bridge' || 'bridge' }}
         run: |
           set -euo pipefail
           python3 -I -S - <<'PYCODE'
@@ -60,7 +66,20 @@ jobs:
           require(len(raw) == info.st_size)
           event = json.loads(raw, object_pairs_hook=unique)
           require(event.get('action') == 'in_progress' and event.get('repository', {}).get('full_name') == 'lorconksu/veyport')
-          source = {key: event['workflow_run'][key] for key in ('id', 'run_attempt', 'head_sha')}
+          triggered = event['workflow_run']
+          selected_mode = os.environ.get('SONAR_CREDENTIAL_MODE')
+          supported_events = {'.github/workflows/ci.yml': ('pull_request', 'push'),
+                              '.github/workflows/release.yml': ('push', 'workflow_dispatch')}
+          require(selected_mode in ('bridge', 'stable-release-bridge')
+                  and triggered.get('event') in supported_events.get(triggered.get('path'), ()))
+          if selected_mode == 'bridge':
+              require(triggered.get('path') == '.github/workflows/ci.yml')
+          else:
+              tag = triggered.get('head_branch')
+              require(triggered.get('path') == '.github/workflows/release.yml'
+                      and isinstance(tag, str) and len(tag) <= 240
+                      and re.fullmatch(r'v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)', tag))
+          source = {key: triggered[key] for key in ('id', 'run_attempt', 'head_sha')}
           producer = {'id': int(os.environ['GITHUB_RUN_ID']), 'run_attempt': int(os.environ['GITHUB_RUN_ATTEMPT']),
                       'head_sha': os.environ['GITHUB_SHA']}
           for value in (source, producer):
@@ -122,7 +141,7 @@ jobs:
         id: intake
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          SONAR_CREDENTIAL_MODE: ${{ vars.SONAR_CREDENTIAL_MODE }}
+          SONAR_CREDENTIAL_MODE: ${{ github.event.workflow_run.path == '.github/workflows/release.yml' && 'stable-release-bridge' || 'bridge' }}
           SONAR_BRIDGE_TOOLING_REVISION: ${{ vars.SONAR_BRIDGE_TOOLING_REVISION }}
         run: |
           set -euo pipefail
@@ -154,7 +173,10 @@ jobs:
 
   scan:
     needs: intake
-    if: needs.intake.outputs.source_key != ''
+    if: >-
+      needs.intake.result == 'success' && needs.intake.outputs.source_key != ''
+      && vars.SONAR_CREDENTIAL_MODE == 'bridge'
+      && needs.intake.outputs.credential_mode == (github.event.workflow_run.path == '.github/workflows/release.yml' && 'stable-release-bridge' || 'bridge')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Configure this environment for main only before bridge activation. The
@@ -217,7 +239,7 @@ jobs:
         id: inputs
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          SONAR_CREDENTIAL_MODE: ${{ vars.SONAR_CREDENTIAL_MODE }}
+          SONAR_CREDENTIAL_MODE: ${{ github.event.workflow_run.path == '.github/workflows/release.yml' && 'stable-release-bridge' || 'bridge' }}
           SONAR_BRIDGE_TOOLING_REVISION: ${{ vars.SONAR_BRIDGE_TOOLING_REVISION }}
           SOURCE_REVISION: ${{ needs.intake.outputs.revision }}
         run: |
@@ -253,7 +275,7 @@ jobs:
         env:
           SCAN_OUTCOME: ${{ steps.scanner.outcome }}
           GITHUB_TOKEN: ${{ github.token }}
-          SONAR_CREDENTIAL_MODE: ${{ vars.SONAR_CREDENTIAL_MODE }}
+          SONAR_CREDENTIAL_MODE: ${{ github.event.workflow_run.path == '.github/workflows/release.yml' && 'stable-release-bridge' || 'bridge' }}
           SONAR_BRIDGE_TOOLING_REVISION: ${{ vars.SONAR_BRIDGE_TOOLING_REVISION }}
         run: python3 -I trusted-control/scripts/release/sonar_bridge.py descriptor --intake "$RUNNER_TEMP/sonar-intake/intake.json" --report-task "$RUNNER_TEMP/sonar-scan-metadata/report-task.txt" --output "$RUNNER_TEMP/descriptor.json" --timeout 300
       - name: Transfer public task identity only
