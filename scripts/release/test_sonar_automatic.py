@@ -19,6 +19,16 @@ class AutomaticSonar(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(hashlib.sha256((root / path).read_bytes()).hexdigest(), digest)
 
+    def test_ci_and_release_approve_identical_shared_coverage_controls(self):
+        root = WORKFLOW.parents[2]
+        direct = json.loads((root / bridge.LEGACY_APPROVALS).read_bytes())
+        release = json.loads((root / bridge.APPROVALS).read_bytes())
+        self.assertEqual(direct['producer_sha256'], release['producer_sha256'])
+        self.assertEqual(set(direct['workflow_sha256']), bridge.SOURCE_WORKFLOWS)
+        self.assertEqual(set(release['workflow_sha256']), bridge.APPROVED_WORKFLOW_FILES)
+        for path, digest in direct['workflow_sha256'].items():
+            self.assertEqual(digest, release['workflow_sha256'][path], path)
+
     def test_required_check_is_unprivileged_and_always_decides(self):
         job = source_jobs()['sonarcloud']
         self.assertNotIn('environment:', job)
